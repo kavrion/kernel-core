@@ -1,0 +1,11 @@
+[package]
+name = "kernel-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+description = "kernel trusted core: arch, memory, IRQ, sync, CPU and time"
+
+[dependencies]
+kernel-abi = { path = "../kernel-abi" }
+kernel-boot = { path = "../kernel-boot" }
