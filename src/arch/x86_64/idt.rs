@@ -122,6 +122,21 @@ impl IdtTable {
         table
     }
 
+    /// Install the exception gates plus the LAPIC timer vector.
+    pub fn with_exceptions_and_timer() -> Self {
+        let mut table = Self::with_exceptions();
+        table.entries[super::timer::TIMER_VECTOR as usize] = IdtEntry::new(
+            exceptions::stub_address(super::timer::TIMER_VECTOR as usize),
+            KERNEL_CODE_SELECTOR,
+            0,
+            0,
+        );
+        // int 0x80: user-callable syscall gate.
+        table.entries[0x80] =
+            IdtEntry::new(exceptions::stub_address(0x80), KERNEL_CODE_SELECTOR, 0, 3);
+        table
+    }
+
     /// Entry at `vector`, or `None` when out of range.
     pub fn entry(&self, vector: usize) -> Option<IdtEntry> {
         self.entries.get(vector).copied()
@@ -150,7 +165,7 @@ static IDT_LOCK: SpinLock<()> = SpinLock::new(());
 
 /// Build and install the IDT for the boot processor.
 pub fn init() {
-    let table = IdtTable::with_exceptions();
+    let table = IdtTable::with_exceptions_and_timer();
     let _guard = IDT_LOCK.lock();
     // SAFETY: the lock is held, the destination is a static with the correct
     // size/alignment, and the table outlives every `lidt` that refers to it.
@@ -233,6 +248,16 @@ mod tests {
         }
         assert!(!table.entry(32).expect("vector 32").is_present());
         assert!(!table.entry(255).expect("vector 255").is_present());
+    }
+
+    #[test]
+    fn timer_vector_is_present() {
+        let table = IdtTable::with_exceptions_and_timer();
+        let timer = table.entry(32).expect("timer vector");
+        assert!(timer.is_present());
+        assert_eq!(timer.selector(), KERNEL_CODE_SELECTOR);
+        assert_eq!(timer.dpl(), 0);
+        assert_eq!(timer.handler(), exceptions::stub_address(32));
     }
 
     #[test]

@@ -1,0 +1,224 @@
+# kernel-core — estructura del repositorio
+
+Referencia de "qué hay y dónde va cada cosa" en el TCB. Se actualiza al crear o
+mover módulos, al cambiar APIs y al cerrar cada fase. Los contratos y el diseño
+se detallan en [`tecnica.md`](tecnica.md); este documento se centra en la
+organización física y en la frontera de confianza.
+
+## 1. Vista general
+
+`kernel-core` es un crate `no_std` (con `alloc`) que compila para
+`x86_64-unknown-none` y para host en tests. El `unsafe` estructural del kernel
+vive aquí, con `// SAFETY:` y una API segura alrededor; `kernel` mantiene
+excepciones documentadas en init/userland. No depende de servicios. No
+hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/` y los
+smokes de guest en `kernel-tests`.
+
+```text
+kernel-core/
+├── Cargo.toml              # crate y dependencias (kernel-abi, kernel-boot)
+├── rust-toolchain.toml     # Rust 1.100.0 y targets
+├── README.md               # propósito, módulos, estado y uso
+├── LICENSE / NOTICE        # GPL-3.0-or-later y atribución
+├── docs/
+│   ├── README.md           # índice de documentación
+│   ├── tecnica.md          # interfaces, diseño y limitaciones
+│   └── estructura.md       # este documento
+└── src/
+    ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
+    ├── arch.rs             # fachada de arquitectura
+    ├── arch/x86_64/
+    │   ├── mod.rs          # init de GDT/TSS/IDT/FPU, constantes y re-exports
+    │   ├── gdt.rs          # GDT y selectores
+    │   ├── tss.rs          # TSS, RSP0 e IST1
+    │   ├── idt.rs          # IDT de 256 entradas
+    │   ├── exceptions.rs   # stubs, InterruptFrame y dispatcher
+    │   ├── syscall.rs      # entrada syscall/int 0x80, frame y hooks
+    │   ├── timer.rs        # LAPIC timer, vector 32 y tick
+    │   ├── apic.rs         # MMIO del LAPIC
+    │   ├── port.rs         # in/out para I/O BAR legacy
+    │   └── user.rs         # entrada a ring 3
+    ├── paging.rs           # builder de page tables y ventana baja (compat)
+    ├── user_space.rs       # region alta, clone/clear/destroy y validacion PTE
+    ├── user_space/
+    │   ├── tests.rs        # tests host de address spaces
+    │   └── tests/support.rs# mocks de tablas/frames
+    ├── frame.rs            # frame allocator bitmap y contadores
+    ├── dma.rs              # buffers DMA contiguos
+    ├── fpu.rs              # FXSAVE/FXRSTOR y scratch por tarea
+    ├── cpu.rs              # CPU id, hlt, TSC, CR3, FS base y features
+    ├── irq.rs              # máscaras, IrqGuard e InterruptController
+    ├── mem.rs              # direcciones, Frame/Page/PageFlags y traits
+    ├── sync.rs             # SpinLock y Once
+    ├── task.rs             # Task, Context, TaskState y Scheduler
+    ├── time.rs             # Duration, Instant, ClockSource y Timer
+    ├── console.rs          # trait Console y NullConsole
+    ├── error.rs            # KernelError, KernelResult y errno
+    └── pe.rs               # parser PE/COFF para mapear la imagen UEFI
+```
+
+## 2. Responsabilidad de cada archivo
+
+Las marcas **[TCB crítico]** y **[asm]** indican código que no debe modularizarse
+sin tests y revisión: entrada/salida de CPU, descriptor tables, context switch,
+paging core, frame allocator o FPU.
+
+### Raíz y fachada
+
+| Archivo | Responsabilidad | Notas |
+|---|---|---|
+| `src/lib.rs` | Declara los módulos, re-exporta `KernelError`/`KernelResult`, `kernel_boot` y `CORE_VERSION`. | Punto de entrada; no debe contener lógica. |
+| `src/arch.rs` | Fachada de arquitectura: `early_init()`/`init()` y módulo `x86_64`. | El resto del kernel no debe asumir detalles x86 fuera de `arch/`. |
+| `src/arch/x86_64/mod.rs` | `init()`: TSS, GDT, `ltr`, IDT, `fpu::init`; constantes (`KERNEL_BASE`, `USER_TOP`, `PAGE_SIZE`) y re-exports de GDT/IDT/excepciones/timer. `interrupts` re-exporta `irq`. | Orden de arranque crítico: no habilitar IRQs hasta que el timer/IDT estén listos. |
+
+### Arquitectura x86_64
+
+| Archivo | Responsabilidad | Notas |
+|---|---|---|
+| `src/arch/x86_64/gdt.rs` | GDT plana de 7 entradas, selectores kernel/user y carga de `lgdt` en bare metal. | **[TCB crítico]** Los selectores deben coincidir con `STAR` y el TSS. |
+| `src/arch/x86_64/tss.rs` | TSS de 64 bits, `RSP0` (pila de kernel) e IST1 (doble falta); `set_rsp0`, `set_kernel_stack`, `set_ist1`. | **[TCB crítico]** Un `RSP0` inválido cuelga la entrada a ring 0. |
+| `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
+| `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
+| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool de pilas hijas. | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
+| `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks` y `TimerHook`. | **[TCB crítico]** El tick no está calibrado; el hook solo debe desalojar ring 3. |
+| `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id. | **[TCB crítico]** Solo los registros que usa el timer; el resto no está modelado. |
+| `src/arch/x86_64/port.rs` | `inb/inw/inl`, `outb/outw/outl` para I/O BAR legacy. | **[TCB crítico]** Instrucciones privilegiadas; el llamador debe elegir puertos del kernel. En host son no-op. |
+| `src/arch/x86_64/user.rs` | `enter(entry, stack_top)`: montaje de selectores de usuario y salto a ring 3. | **[asm] [TCB crítico]** Exige page tables, GDT y gate `0x80` ya instalados. |
+
+### Memoria y DMA
+
+| Archivo | Responsabilidad | Notas |
+|---|---|---|
+| `src/paging.rs` | `PageTableEntry`, `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory`, `clone_user_window`, `clear_user_window`, `with_root`, identity/direct map y W^X. | **[TCB crítico]** ~1.8k líneas, por encima del límite duro; dividir en `paging/{entry,builder,clone,tests}`. El kernel usa `user_space` para las dos regiones. No escribe CR3. |
+| `src/user_space.rs` | Constantes de la región alta (64 GiB, 64 MiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames de usuario de ambas regiones; nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
+| `src/frame.rs` | `BitmapFrameAllocator` sobre el memory map UEFI: `init`, `alloc_frame`, `alloc_contiguous`, `free_frame`, `reserve_range`, contadores de asignación/liberación/doble free. | **[TCB crítico]** Reserva el primer MiB; el hint next-fit y los runs contiguos son parte del contrato de `DmaBuffer`. |
+| `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. |
+| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags`, `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X. |
+| `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
+
+### CPU, interrupciones, FPU y sincronización
+
+| Archivo | Responsabilidad | Notas |
+|---|---|---|
+| `src/cpu.rs` | `CpuId`, `halt`, `rdtsc`, `read_rsp`, `read/write_cr3`, `read/write_fs_base`, `switch_address_space` y `CpuFeatures`. | **[TCB crítico]** MSR/CR3 son privilegiados; `CpuFeatures::detect` es un placeholder sin CPUID. |
+| `src/irq.rs` | `InterruptState`, `disable/enable/restore`, `IrqGuard`, `IrqNumber` e `InterruptController`. | En host es no-op; `IrqGuard` no debe usarse para dormir. |
+| `src/fpu.rs` | `FpuState` de 512 bytes, `default_state`, `scratch_state`, `save_scratch_to`, `reset_scratch`, `restore`, `init` (CR0/CR4, FNINIT, FXSAVE) y símbolos de scratch para el asm. | **[asm] [TCB crítico]** Sin XSAVE/AVX; `OSXSAVE` se limpia para que AVX provoque `#UD` en vez de perderse. |
+| `src/sync.rs` | `SpinLock`, `SpinLockGuard` y `Once`. | No es justo y no soporta PI; nunca dormir con el lock tomado. |
+| `src/time.rs` | `Duration`, `Instant`, `ClockSource` y `Timer`. | Solo tipos/contratos; el reloj real y el tick están en `arch/x86_64/timer` y `kernel`. |
+| `src/task.rs` | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair vive en `kernel` y este trait no se usa allí. |
+| `src/console.rs` | Trait `Console`, `write_str` y `NullConsole`. | El driver serie concreto vive en `kernel`/`kernel-drivers`. |
+| `src/error.rs` | `KernelError` y `KernelResult`; mapeo a `errno` de Linux. | Contrato de errores del TCB; `NotSupported` no debe ocultarse como éxito. |
+
+## 3. Mapa de módulos y dependencias internas
+
+```text
+lib.rs
+├── arch.rs -> x86_64
+│   ├── gdt.rs / tss.rs / idt.rs -> sync
+│   ├── exceptions.rs -> fpu, gdt, idt, timer, syscall (dispatch_int80)
+│   ├── syscall.rs -> exceptions, fpu, gdt, tss, sync, cpu (halt)
+│   ├── timer.rs -> apic, exceptions, cpu, irq
+│   ├── apic.rs -> (MMIO puro)
+│   ├── port.rs -> (asm puro)
+│   └── user.rs -> gdt
+├── paging.rs -> mem
+├── user_space.rs -> mem, paging, arch (USER_BASE/LIMIT)
+├── frame.rs -> mem, kernel-boot
+├── dma.rs -> frame, mem
+├── fpu.rs -> (asm/CR0/CR4)
+├── cpu.rs -> arch
+├── irq.rs -> (asm condicional)
+├── mem.rs -> kernel-boot
+├── sync.rs -> (atomics)
+├── task.rs -> mem
+├── time.rs -> (tipos)
+├── console.rs -> (trait)
+├── error.rs -> kernel-abi
+└── pe.rs -> (parser)
+```
+
+Reglas:
+
+- `arch/x86_64` puede usar el resto del TCB; el resto del TCB no debe depender
+  de detalles internos de `arch` más allá de la fachada pública.
+- `paging`/`frame`/`dma` no dependen de `arch`; reciben direcciones y frames.
+- `kernel-core` no depende de `kernel`, `kernel-fs`, `kernel-net`,
+  `kernel-drivers` ni `kernel-gfx`; sin ciclos.
+- Los servicios no reciben tipos x86 crudos: usan `mem`, `task`, `time`,
+  `sync` y los wrappers de `arch`.
+
+## 4. Dónde añadir código nuevo
+
+| Cambio | Dónde | Pasos |
+|---|---|---|
+| Nueva API del TCB | `src/<modulo>.rs` o submódulo | Añade `pub mod` en `lib.rs`, expón una API segura, documenta el contrato y añade tests de host. Si el cambio es incompatible, sube `CORE_VERSION`. |
+| Nueva primitiva de CPU/MSR | `src/cpu.rs` o `src/arch/x86_64/` | Mantén el `unsafe` encapsulado con `// SAFETY:`; en host debe ser no-op o devolver un valor documentado. Añade test si es lógica pura. |
+| Nueva entrada de interrupción/excepción | `src/arch/x86_64/{exceptions,idt,timer}.rs` | **[asm]** No dividas el stub sin tests. Actualiza `InterruptFrame` y el stub `syscall` a la vez si cambia el layout. Prueba en QEMU/OVMF desde `kernel-tests`. |
+| Nuevo syscall entry o cambio de frame | `src/arch/x86_64/syscall.rs` | Mantén el ABI Linux (`rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`) y el retorno por `iretq`. Añade tests de `read/write/reset_frame` en host y smoke de guest. |
+| Nuevo backend de page tables | `src/paging.rs` | Implementa `PageTableMemory`/`FrameSource`; no metas `unsafe` en el builder. Si el archivo crece, divide primero en `paging/`. |
+| Nuevo allocator de frames | `src/frame.rs` o módulo nuevo | Implementa la misma contabilidad (`free_frames`, `reserve_range`, runs contiguos) y añade tests de borde (cero, sin espacio, cruce de palabra, primer MiB). |
+| Nuevo buffer DMA | `src/dma.rs` | Mantén bounds checks con `checked_add`, volatile y fences; documenta si el dispositivo puede escribir y quién libera los frames. |
+| Nueva arquitectura | `src/arch/<arch>/` | Implementa la misma fachada (`early_init`/`init`, GDT/TSS/IDT/IRQ/timer/syscall) sin filtrar tipos x86 al resto del kernel. |
+| Nuevo test host | `#[cfg(test)] mod tests` del archivo | Sin instrucciones privilegiadas ni QEMU; usa mocks de `PageTableMemory`/`FrameSource`. |
+
+Checklist para tocar el TCB:
+
+1. ¿La API pública es segura? Si no, documenta el contrato `unsafe` y el
+   `// SAFETY:` de cada bloque.
+2. ¿Se ejecuta en host? Aísla las instrucciones privilegiadas con
+   `#[cfg(all(target_arch = "x86_64", not(test)))]` o un stub documentado.
+3. ¿Cambia el layout de `InterruptFrame`, `FpuState`, `Tss` o `PageTableEntry`?
+   Añade tests de `size_of`/`offset_of` y actualiza los stubs asm.
+4. ¿Afecta a `kernel`? Actualiza `kernel` y sus docs en el mismo bloque; no
+   dejes una API nueva sin consumidor documentado.
+5. ¿Supera 600/800 líneas? Divide por responsabilidad antes de añadir más.
+
+## 5. Dónde van los tests
+
+- **Tests unitarios de host**: dentro de cada archivo con
+  `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
+- **Cobertura actual**: 96 tests. Por archivo: `paging` 21, `syscall` 16,
+  `frame` 9, `gdt`/`fpu`/`idt` 5 cada uno, `exceptions`/`cpu`/`dma` 4 cada uno,
+  `pe`/`sync`/`tss` 3 cada uno, `arch/x86_64/mod`/`mem`/`port`/`time` 2 cada
+  uno, y `apic`/`console`/`error`/`irq`/`task`/`timer` 1 cada uno (a fecha de
+  esta revisión).
+- **Smokes de guest**: en `kernel-tests` (boot, timer/preempt, FPU, virtio).
+  Este repo no lanza QEMU.
+- Los tests de host no ejecutan `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni
+  `mov cr3`; las rutas privilegiadas se compilan solo en bare metal.
+
+## 6. Artefactos generados
+
+- `target/` (ignorado por `.gitignore`): salida de `cargo`.
+- No hay binarios, imágenes ni artefactos versionados en este repo.
+- La imagen UEFI y `esp/` se generan en el workspace con `cargo xtask`; no
+  pertenecen a `kernel-core`.
+
+## 7. Qué no debe entrar en este repo
+
+- Política de scheduler, VFS, red, drivers, gfx o syscalls de servicio: van a
+  `kernel` y sus crates de servicio.
+- Structs/constantes ABI de Linux: `kernel-abi`; contrato de arranque:
+  `kernel-boot`.
+- Parsers reutilizables (cpio, ELF, ext4, AML, virtqueue): `kernel-libs` o
+  `libs/`.
+- Crates externos: `kernel-core` solo depende de `kernel-abi`/`kernel-boot`.
+- `static mut`, estado global nuevo sin ciclo de vida, `unwrap`/`expect` fuera
+  de tests y `todo!`/`unimplemented!`.
+- `unsafe` fuera del TCB: este crate es el TCB, pero cada bloque debe tener su
+  `// SAFETY:` y una API segura; no se acepta `unsafe` "por comodidad".
+- Artefactos de build, secretos, rutas absolutas locales o datos de entorno.
+
+## 8. Notas de mantenimiento
+
+- `src/paging.rs` (~1.7k líneas) y `src/arch/x86_64/syscall.rs` (~1.1k)
+  superan el límite duro. El estándar exige dividirlos antes de añadir más
+  responsabilidades; los cortes naturales son `paging/{entry,builder,clone,tests}`
+  y `syscall/{frame,msr,asm,stack}`.
+- `src/arch/x86_64/{exceptions,syscall,gdt,tss,idt}.rs` y `src/fpu.rs` son
+  asm/TCB crítico: cualquier cambio requiere tests de host, smoke de QEMU y
+  revisión de la checklist de seguridad.
+- El layout de `InterruptFrame` (22 `u64`) es contrato compartido con `kernel`;
+  si cambia, actualiza `kernel` y `docs/tecnica.md` en el mismo bloque.
+- La documentación de este archivo debe actualizarse en el mismo bloque que
+  cree o mueva un módulo; si no, el bloque no está terminado.

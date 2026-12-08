@@ -16,7 +16,9 @@ extern crate alloc;
 pub mod arch;
 pub mod console;
 pub mod cpu;
+pub mod dma;
 pub mod error;
+pub mod fpu;
 pub mod frame;
 pub mod irq;
 pub mod mem;
@@ -25,6 +27,7 @@ pub mod pe;
 pub mod sync;
 pub mod task;
 pub mod time;
+pub mod user_space;
 
 pub use error::{KernelError, KernelResult};
 

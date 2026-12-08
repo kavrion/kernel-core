@@ -5,10 +5,15 @@
 //! privileged and only compiled for bare-metal targets; host tests exercise
 //! the descriptor/layout logic and never execute those instructions.
 
+pub mod apic;
 pub mod exceptions;
 pub mod gdt;
 pub mod idt;
+pub mod port;
+pub mod syscall;
+pub mod timer;
 pub mod tss;
+pub mod user;
 
 /// Interrupt-mask primitives for this architecture.
 pub mod interrupts {
@@ -25,6 +30,7 @@ pub use gdt::{
     GDT_ENTRY_COUNT, GdtEntry, GdtTable, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, TSS_SELECTOR,
     USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
+pub use timer::{TIMER_VECTOR, ticks, wait_ticks};
 
 /// Start of the kernel half of the address space.
 pub const KERNEL_BASE: u64 = 0xffff_8000_0000_0000;
@@ -40,8 +46,9 @@ static INIT: Once = Once::new();
 /// Initialize the per-CPU architectural state on the boot processor.
 ///
 /// Installs the GDT (including the TSS descriptor), loads the task register,
-/// and installs the IDT. Interrupts are masked for the duration of the setup
-/// and restored afterwards. Safe to call more than once.
+/// installs the IDT and enables FXSAVE/FXRSTOR for the per-task FPU state.
+/// Interrupts are masked for the duration of the setup and restored afterwards.
+/// Safe to call more than once.
 pub fn init() {
     INIT.call_once(|| {
         let _state = interrupts::disable();
@@ -49,6 +56,9 @@ pub fn init() {
         gdt::init(tss::base(), tss::limit());
         tss::load();
         idt::init();
+        // FXSAVE/FXRSTOR must be enabled before the first ring-3 entry and
+        // before any interrupt stub saves SSE state.
+        crate::fpu::init();
         // Keep IRQs disabled: the kernel enables them only after the APIC/timer
         // handlers are installed. Enabling them here would take vectors 32-255
         // with an empty IDT.

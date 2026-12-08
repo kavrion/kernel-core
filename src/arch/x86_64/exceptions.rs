@@ -1,10 +1,19 @@
-//! Exception entry stubs, the interrupt frame, and exception dispatch.
+//! Exception entry stubs, the canonical interrupt frame, and dispatch.
 //!
 //! The assembly stubs are generated for all 32 architectural vectors. Vectors
 //! whose CPU-pushed exception has an error code do not push a dummy; the rest
 //! push zero so the frame has a uniform layout. The common stub saves the
 //! general-purpose registers, calls [`exception_dispatch`], and returns with
 //! `iretq`.
+//!
+//! [`InterruptFrame`] is the canonical kernel context. The native `syscall`
+//! entry builds the same 22-word frame, so exceptions, IRQs and syscalls all
+//! resume through one `iretq` path. This is what makes timer preemption
+//! possible: an interrupted task keeps its real `rcx` and `r11` registers,
+//! unlike the old `sysret` frame where they aliased RIP/RFLAGS, and the timer
+//! hook can replace the whole frame to resume another task.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Number of architectural exception vectors.
 pub const EXCEPTION_COUNT: usize = 32;
@@ -13,6 +22,24 @@ pub const EXCEPTION_COUNT: usize = 32;
 pub const DOUBLE_FAULT_VECTOR: u64 = 8;
 /// Page fault (`#PF`).
 pub const PAGE_FAULT_VECTOR: u64 = 14;
+
+/// Ring-3 page-fault hook installed by the process layer.
+///
+/// The hook receives the canonical interrupt frame and returns the frame the
+/// assembly restore path must resume. It must turn the fault into `SIGSEGV`
+/// delivery or terminate the process; a kernel fault never reaches it.
+pub type PageFaultHook = fn(*mut InterruptFrame) -> *mut InterruptFrame;
+
+/// Registered ring-3 page-fault hook, stored as a function address.
+static PAGE_FAULT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the ring-3 page-fault hook.
+///
+/// The hook must remain valid for the kernel lifetime. It is only called for
+/// faults taken with `CS & 3 == 3`.
+pub fn set_page_fault_hook(hook: PageFaultHook) {
+    PAGE_FAULT_HOOK.store(hook as usize, Ordering::Release);
+}
 
 /// Register and interrupt frame pushed by the entry stubs.
 ///
@@ -43,6 +70,71 @@ pub struct InterruptFrame {
     pub rflags: u64,
     pub rsp: u64,
     pub ss: u64,
+}
+
+impl InterruptFrame {
+    /// All-zero frame, valid because every field is a plain `u64`.
+    pub const fn zeroed() -> Self {
+        Self {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rbp: 0,
+            rdi: 0,
+            rsi: 0,
+            rdx: 0,
+            rcx: 0,
+            rbx: 0,
+            rax: 0,
+            vector: 0,
+            error_code: 0,
+            rip: 0,
+            cs: 0,
+            rflags: 0,
+            rsp: 0,
+            ss: 0,
+        }
+    }
+
+    /// Syscall number (`rax`).
+    pub const fn number(&self) -> u64 {
+        self.rax
+    }
+
+    /// Argument registers in Linux order: rdi, rsi, rdx, r10, r8, r9.
+    pub const fn args(&self) -> [u64; 6] {
+        [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
+    }
+
+    /// Store the signed syscall result in `rax`.
+    pub fn set_result(&mut self, result: i64) {
+        self.rax = result as u64;
+    }
+
+    /// User instruction pointer restored by `iretq`.
+    pub const fn user_rip(&self) -> u64 {
+        self.rip
+    }
+
+    /// User stack pointer restored by `iretq`.
+    pub const fn user_rsp(&self) -> u64 {
+        self.rsp
+    }
+
+    /// User flags restored by `iretq`.
+    pub const fn user_rflags(&self) -> u64 {
+        self.rflags
+    }
+
+    /// Whether the frame was interrupted in ring 3.
+    pub const fn is_user(&self) -> bool {
+        self.cs & 3 == 3
+    }
 }
 
 /// Human-readable name for an architectural exception vector.
@@ -132,6 +224,8 @@ isr\vector:
     isr_err   29
     isr_err   30
     isr_noerr 31
+    isr_noerr 32
+    isr_noerr 128
 
 isr_common:
     cld
@@ -151,12 +245,41 @@ isr_common:
     push r14
     push r15
 
+    /* Save the interrupted FPU/SSE state before Rust can touch SSE. Ring-3
+       entries use the user scratch, ring-0 entries the kernel scratch. CS is
+       the 18th word of the canonical frame at this point. */
+    mov rcx, [rsp + 144]
+    test cl, 3
+    jz 1f
+    fxsave [rip + fpu_user_scratch]
+    jmp 2f
+1:
+    fxsave [rip + fpu_kernel_scratch]
+2:
+
     mov rdi, rsp
     mov rbx, rsp
     and rsp, -16
     call exception_dispatch
 
-    mov rsp, rbx
+    mov rsp, rax
+    /* Restore the destination FPU/SSE state. Ring 0 always uses the kernel
+       scratch. A ring-3 int 0x80 (vector 128) has no scheduling and reloads
+       the user scratch. A ring-3 timer frame (vector 32) was already restored
+       by the process timer hook, which may have switched tasks. */
+    mov rcx, [rsp + 144]
+    test cl, 3
+    jz 3f
+    mov rcx, [rsp + 120]
+    cmp rcx, 128
+    je 4f
+    jmp 5f
+3:
+    fxrstor [rip + fpu_kernel_scratch]
+    jmp 5f
+4:
+    fxrstor [rip + fpu_user_scratch]
+5:
     pop r15
     pop r14
     pop r13
@@ -229,6 +352,8 @@ declare_exception_stubs! {
     isr29 => 29,
     isr30 => 30,
     isr31 => 31,
+    isr32 => 32,
+    isr128 => 128,
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -238,36 +363,83 @@ pub(crate) fn stub_address(vector: usize) -> u64 {
 
 /// Common Rust exception entry called by the assembly stubs.
 ///
+/// Returns the frame the assembly restore path must use. Exceptions that cannot
+/// be recovered halt the CPU instead; the timer and `int 0x80` paths return the
+/// (possibly replaced) frame.
+///
 /// # Safety
 /// `frame` must point to a valid [`InterruptFrame`] built by `isr_common` and
 /// must remain valid for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn exception_dispatch(frame: *mut InterruptFrame) {
+pub unsafe extern "sysv64" fn exception_dispatch(
+    frame: *mut InterruptFrame,
+) -> *mut InterruptFrame {
     if frame.is_null() {
         halt_forever();
     }
-    // SAFETY: the caller guarantees a valid frame; the stub constructs it on
-    // the interrupted stack and passes its address in RDI.
-    let frame = unsafe { &*frame };
-    match frame.vector {
-        DOUBLE_FAULT_VECTOR => double_fault(frame),
-        PAGE_FAULT_VECTOR => page_fault(frame),
-        _ => unknown_exception(frame),
+    // SAFETY: the stub always pushes the vector and the CPU always pushes CS,
+    // so those two fields are initialized for ring-0 and ring-3 entries. The
+    // trailing `rsp`/`ss` fields only exist when the CPU changed privilege, so
+    // no reference to the whole frame is formed until that is known.
+    let vector = unsafe { core::ptr::addr_of!((*frame).vector).read() };
+    match vector {
+        DOUBLE_FAULT_VECTOR => double_fault(),
+        PAGE_FAULT_VECTOR => {
+            // SAFETY: CS is part of the CPU-pushed frame on every entry.
+            let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
+            if cs & 3 == 3 {
+                let address = PAGE_FAULT_HOOK.load(Ordering::Acquire);
+                if address != 0 {
+                    // SAFETY: `set_page_fault_hook` only stores this function
+                    // pointer and the hook lives for the kernel lifetime.
+                    let hook: PageFaultHook = unsafe { core::mem::transmute(address) };
+                    // The hook contract returns a frame the restore path can
+                    // use; a ring-3 entry has the full 22-word frame.
+                    return hook(frame);
+                }
+            }
+            page_fault()
+        }
+        32 => {
+            super::timer::on_timer();
+            // SAFETY: CS is part of the CPU-pushed frame on every entry.
+            let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
+            if cs & 3 == 3 {
+                // The hook decides whether the IRQ resumes the same task or
+                // switches to another ring-3 process.
+                // SAFETY: a ring-3 entry has the full 22-word frame, the
+                // pointer is valid for this call, and the hook contract
+                // requires returning a frame the assembly restore path can use.
+                return unsafe { super::timer::run_hook(frame) };
+            }
+            frame
+        }
+        128 => {
+            // SAFETY: CS is part of the CPU-pushed frame on every entry.
+            let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
+            if cs & 3 == 3 {
+                // SAFETY: a ring-3 `int 0x80` has the full 22-word frame and
+                // `dispatch_int80` only touches the saved GPR slots.
+                super::syscall::dispatch_int80(unsafe { &mut *frame });
+            }
+            frame
+        }
+        _ => unknown_exception(),
     }
 }
 
-fn double_fault(_frame: &InterruptFrame) -> ! {
+fn double_fault() -> ! {
     halt_forever()
 }
 
-fn page_fault(_frame: &InterruptFrame) -> ! {
+fn page_fault() -> ! {
     // CR2 holds the faulting linear address; keep the read so a debugger sees
     // it before the CPU is parked.
     let _address = read_cr2();
     halt_forever()
 }
 
-fn unknown_exception(_frame: &InterruptFrame) -> ! {
+fn unknown_exception() -> ! {
     halt_forever()
 }
 
@@ -321,6 +493,35 @@ mod tests {
     }
 
     #[test]
+    fn frame_accessors_and_user_check() {
+        let mut frame = InterruptFrame::zeroed();
+        frame.rax = 60;
+        frame.rdi = 1;
+        frame.rsi = 2;
+        frame.rdx = 3;
+        frame.r10 = 4;
+        frame.r8 = 5;
+        frame.r9 = 6;
+        frame.rip = 0x0040_1234;
+        frame.rsp = 0x007f_0000;
+        frame.rflags = 0x202;
+        frame.cs = super::super::gdt::USER_CODE_SELECTOR as u64;
+
+        assert_eq!(frame.number(), 60);
+        assert_eq!(frame.args(), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(frame.user_rip(), 0x0040_1234);
+        assert_eq!(frame.user_rsp(), 0x007f_0000);
+        assert_eq!(frame.user_rflags(), 0x202);
+        assert!(frame.is_user());
+
+        frame.set_result(-38);
+        assert_eq!(frame.rax, (-38i64) as u64);
+
+        frame.cs = super::super::gdt::KERNEL_CODE_SELECTOR as u64;
+        assert!(!frame.is_user());
+    }
+
+    #[test]
     fn names_and_error_codes() {
         assert_eq!(exception_name(0), "divide error");
         assert_eq!(exception_name(8), "double fault");
@@ -347,6 +548,7 @@ mod tests {
                 assert_ne!(address, stub_address(vector - 1), "vector {vector}");
             }
         }
-        assert_eq!(stub_address(EXCEPTION_COUNT), 0);
+        assert_ne!(stub_address(EXCEPTION_COUNT), 0, "timer vector");
+        assert_eq!(stub_address(EXCEPTION_COUNT + 1), 0);
     }
 }
