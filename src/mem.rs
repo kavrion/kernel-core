@@ -95,6 +95,11 @@ impl PageFlags {
     pub const GLOBAL: Self = Self(1 << 4);
     pub const CACHE_DISABLE: Self = Self(1 << 5);
     pub const WRITE_COMBINE: Self = Self(1 << 6);
+    /// The leaf maps a page owned by the global page cache.
+    ///
+    /// User removals clear the PTE but must not release the physical page;
+    /// the page cache releases it when its pin count drops to zero.
+    pub const SHARED: Self = Self(1 << 7);
 
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0

@@ -56,6 +56,8 @@ impl PageTableEntry {
     pub const HUGE_PAGE: u64 = 0x80;
     /// Entry is global.
     pub const GLOBAL: u64 = 0x100;
+    /// Software bit: the leaf maps a page owned by the global page cache.
+    pub const SOFTWARE_SHARED: u64 = 1 << 9;
     /// Instruction fetch is forbidden.
     pub const NO_EXECUTE: u64 = 1 << 63;
 
@@ -92,6 +94,11 @@ impl PageTableEntry {
     /// Whether the entry maps a huge page.
     pub const fn is_huge(self) -> bool {
         self.0 & Self::HUGE_PAGE != 0
+    }
+
+    /// Whether the leaf maps a page-cache page shared with other processes.
+    pub const fn is_shared(self) -> bool {
+        self.0 & Self::SOFTWARE_SHARED != 0
     }
 
     /// Physical address stored in the entry, with flag bits removed.
@@ -676,6 +683,9 @@ fn leaf_bits(flags: PageFlags) -> u64 {
     }
     if flags.contains(PageFlags::GLOBAL) {
         bits |= PageTableEntry::GLOBAL;
+    }
+    if flags.contains(PageFlags::SHARED) {
+        bits |= PageTableEntry::SOFTWARE_SHARED;
     }
     if flags.contains(PageFlags::CACHE_DISABLE) {
         bits |= PageTableEntry::CACHE_DISABLE;

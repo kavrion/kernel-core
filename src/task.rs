@@ -22,6 +22,8 @@ pub enum TaskState {
     Running,
     Blocked,
     Sleeping,
+    /// Parked by a stop signal until `SIGCONT` (or `SIGKILL`).
+    Stopped,
     Zombie,
     Dead,
 }

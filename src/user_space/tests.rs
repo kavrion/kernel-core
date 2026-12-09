@@ -552,3 +552,110 @@ fn flush_tlb_range_is_a_noop_on_host() {
     flush_tlb_range(USER_HIGH_BASE, USER_HIGH_LIMIT);
     flush_tlb_range(USER_BASE + 1, USER_BASE);
 }
+
+fn root_with_high(flags: PageFlags, seed: u8) -> (Mock, Frame, Frame) {
+    let store = Mock::new(0x400);
+    let low = store.alloc_data(seed.wrapping_add(1));
+    let high = store.alloc_data(seed);
+    let mut builder = PageTableBuilder::new(store.clone(), store.clone()).unwrap();
+    builder
+        .map(VirtAddr::new(USER_BASE), low.start(), USER_WRITE)
+        .unwrap();
+    builder
+        .map(
+            VirtAddr::new(USER_HIGH_BASE + PAGE_BYTES),
+            high.start(),
+            flags,
+        )
+        .unwrap();
+    (store, builder.root(), high)
+}
+
+#[test]
+fn clone_shares_software_shared_high_leaves() {
+    let shared = USER_READ.union(PageFlags::SHARED);
+    let (store, root, data) = root_with_high(shared, 0x50);
+    let address = USER_HIGH_BASE + PAGE_BYTES;
+    let parent_leaf = leaf(&store, root, address);
+
+    let child = clone_root(&store, root).unwrap();
+    let child_leaf = leaf(&store, child, address);
+
+    assert_eq!(child_leaf.address(), parent_leaf.address());
+    assert!(child_leaf.is_shared());
+    assert_eq!(Frame(child_leaf.address()), data);
+    assert!(!store.freed_frames().contains(&data));
+}
+
+#[test]
+fn clone_copies_high_prot_none_leaves() {
+    let (store, root, data) = root_with_high(PageFlags::NONE, 0x60);
+    let address = USER_HIGH_BASE + PAGE_BYTES;
+    let parent_leaf = leaf(&store, root, address);
+    assert!(!parent_leaf.is_user());
+
+    let child = clone_root(&store, root).unwrap();
+    let child_leaf = leaf(&store, child, address);
+
+    assert!(child_leaf.is_present());
+    assert!(!child_leaf.is_user());
+    assert_ne!(child_leaf.address(), parent_leaf.address());
+    assert_eq!(
+        store.read_data(Frame(child_leaf.address())),
+        store.read_data(data)
+    );
+}
+
+#[test]
+fn clear_skips_shared_cache_pages() {
+    let shared = USER_READ.union(PageFlags::SHARED);
+    let (store, root, data) = root_with_high(shared, 0x70);
+
+    clear_root(&store, root).unwrap();
+
+    assert!(!store.freed_frames().contains(&data));
+}
+
+#[test]
+fn clear_frees_high_prot_none_private_pages() {
+    let (store, root, data) = root_with_high(PageFlags::NONE, 0x80);
+
+    clear_root(&store, root).unwrap();
+
+    assert!(store.freed_frames().contains(&data));
+}
+
+#[test]
+fn unmap_clears_shared_without_freeing_and_frees_private() {
+    let shared = USER_READ.union(PageFlags::SHARED);
+    let (store, root, data) = root_with_high(shared, 0x90);
+    let address = USER_HIGH_BASE + PAGE_BYTES;
+
+    unmap(&store, root, address, address + PAGE_BYTES).unwrap();
+    assert!(!leaf(&store, root, address).is_present());
+    assert!(!store.freed_frames().contains(&data));
+
+    let (private_store, private_root, private_data) = root_with_high(USER_READ, 0x91);
+    unmap(&private_store, private_root, address, address + PAGE_BYTES).unwrap();
+    assert!(private_store.freed_frames().contains(&private_data));
+}
+
+#[test]
+fn protect_preserves_the_shared_marker() {
+    let shared = USER_READ.union(PageFlags::SHARED);
+    let (store, root, data) = root_with_high(shared, 0xA0);
+    let address = USER_HIGH_BASE + PAGE_BYTES;
+    let before = leaf(&store, root, address);
+
+    protect(&store, root, address, address + PAGE_BYTES, USER_EXEC).unwrap();
+    let executable = leaf(&store, root, address);
+    assert!(executable.is_shared());
+    assert_eq!(executable.address(), before.address());
+    assert_eq!(executable.bits() & PageTableEntry::NO_EXECUTE, 0);
+
+    protect(&store, root, address, address + PAGE_BYTES, USER_NONE).unwrap();
+    let none = leaf(&store, root, address);
+    assert!(none.is_shared());
+    assert!(!none.is_user());
+    assert_eq!(none.address(), data.start());
+}

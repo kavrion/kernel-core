@@ -11,9 +11,13 @@
 //! Ownership rules:
 //! - A cloned or fresh address space owns its root and the tables created for
 //!   the two user regions. `PDPT[0]` and `PDPT[64]` are private to the child.
-//! - Supervisor leaves are shared with the parent and are never copied,
-//!   cleared or freed. Only present leaves with the `USER` bit are process
-//!   data.
+//! - In the low window, supervisor leaves are shared with the parent and are
+//!   never copied, cleared or freed; only present leaves with the `USER` bit
+//!   are process data.
+//! - In the high region, every present leaf is process data, including
+//!   `PROT_NONE` leaves that lost `USER`, unless it is marked
+//!   [`PageTableEntry::SOFTWARE_SHARED`]. Shared leaves are copied by address
+//!   and never freed by this module; the page cache owns the physical page.
 //! - The high region contains user leaves only; an absent high region is valid
 //!   and clears to success.
 
@@ -145,10 +149,12 @@ pub fn write_user_bytes<M: PageTableMemory>(
 ///
 /// The new root is a copy of the parent root; `PML4[0]` is replaced with a
 /// private copy of the parent PDPT and the low and high window PDs/PTs are
-/// cloned. Every present `USER` leaf is copied to a fresh frame with
-/// [`FrameMemory::copy_frame`]; supervisor leaves are shared. The parent is
-/// never modified. If any allocation fails, every frame allocated by this
-/// call is released through [`FrameSource::free_frame`] before returning.
+/// cloned. Low `USER` leaves and every high leaf not marked
+/// [`PageTableEntry::SOFTWARE_SHARED`] are copied to a fresh frame with
+/// [`FrameMemory::copy_frame`]. Low supervisor leaves and high shared leaves
+/// keep the parent physical address. The parent is never modified. If any
+/// allocation fails, every frame allocated by this call is released through
+/// [`FrameSource::free_frame`] before returning.
 pub fn clone_user_space<M, F>(
     memory: &mut M,
     frames: &mut F,
@@ -173,10 +179,11 @@ where
 
 /// Release the user leaves and private window PTs of `root`.
 ///
-/// The low window and the first 64 MiB of `PDPT[64]` are walked. Present
-/// `USER` leaves are freed and cleared, then each present private PT is freed
-/// and its PD entry cleared. Supervisor leaves are never freed. The low PD,
-/// the high PD, the PDPT and the root stay allocated for
+/// The low window and the first 64 MiB of `PDPT[64]` are walked. Low `USER`
+/// leaves and every high leaf not marked [`PageTableEntry::SOFTWARE_SHARED`]
+/// are freed and cleared; low supervisor leaves and shared leaves are never
+/// freed. Then each present private PT is freed and its PD entry cleared. The
+/// low PD, the high PD, the PDPT and the root stay allocated for
 /// [`destroy_user_space`]. Clearing is idempotent and an absent high region is
 /// success. Returns [`KernelError::NotFound`] only when the root, `PML4[0]` or
 /// the low `PDPT[0]` entry is invalid.
@@ -205,7 +212,7 @@ where
     }
     let low_pd = Frame(low.address());
     check_frame(low_pd)?;
-    clear_pd_window(memory, frames, low_pd, LOW_FIRST_PD, LOW_LAST_PD)?;
+    clear_pd_window(memory, frames, low_pd, LOW_FIRST_PD, LOW_LAST_PD, false)?;
 
     let high = memory.table(pdpt_frame).entries[HIGH_PDPT_SLOT];
     if high.is_present() {
@@ -214,7 +221,7 @@ where
         }
         let high_pd = Frame(high.address());
         check_frame(high_pd)?;
-        clear_pd_window(memory, frames, high_pd, HIGH_FIRST_PD, HIGH_LAST_PD)?;
+        clear_pd_window(memory, frames, high_pd, HIGH_FIRST_PD, HIGH_LAST_PD, true)?;
     }
     Ok(())
 }
@@ -313,11 +320,14 @@ pub fn protect_user_range<M: PageTableMemory>(
 
 /// Unmap a 4 KiB-aligned range inside one user region.
 ///
-/// Present `USER` leaves are cleared and their frames are released through
-/// [`FrameSource::free_frame`]. Supervisor leaves are skipped so the low
-/// identity map and other kernel mappings are never touched. Missing leaves
-/// are ignored, so the operation is idempotent; page tables are not freed
-/// here. Huge pages on the path are rejected before anything is modified.
+/// Private leaves are cleared and their frames are released through
+/// [`FrameSource::free_frame`]: in the low window only `USER` leaves, in the
+/// high region every present leaf (including `PROT_NONE`). Leaves marked
+/// [`PageTableEntry::SOFTWARE_SHARED`] are cleared without freeing their page
+/// because the page cache owns it; low supervisor leaves are skipped so the
+/// identity map is never touched. Missing leaves are ignored, so the operation
+/// is idempotent; page tables are not freed here. Huge pages on the path are
+/// rejected before anything is modified.
 pub fn unmap_user_range<M, F>(
     memory: &mut M,
     frames: &mut F,
@@ -331,6 +341,7 @@ where
 {
     check_frame(root)?;
     check_aligned_range(start, end)?;
+    let high = start >= USER_HIGH_BASE;
 
     // Reject huge paths before clearing anything so the range is not left
     // half unmapped.
@@ -346,17 +357,30 @@ where
     page = start;
     while page < end {
         match leaf_slot(memory, root, page) {
-            Ok((pt, index, entry)) if entry.is_user() => {
-                memory.table_mut(pt).entries[index] = PageTableEntry::new();
-                frames.free_frame(Frame(entry.address()));
+            Ok((pt, index, entry)) => {
+                let owned = !entry.is_shared() && (high || entry.is_user());
+                if owned || entry.is_shared() {
+                    memory.table_mut(pt).entries[index] = PageTableEntry::new();
+                }
+                if owned {
+                    frames.free_frame(Frame(entry.address()));
+                }
             }
-            Ok(_) => {}
             Err(WalkError::Missing) => {}
             Err(WalkError::Huge) => return Err(KernelError::NotSupported),
         }
         page += PAGE_BYTES;
     }
     Ok(())
+}
+
+/// Whether `page` has a present leaf in `root`.
+///
+/// Used by `mprotect` to distinguish a `PROT_NONE` VMA that was never
+/// materialized from one whose page tables are still present from an earlier
+/// protection.
+pub fn user_page_present<M: PageTableMemory>(memory: &M, root: Frame, page: u64) -> bool {
+    matches!(leaf_slot(memory, root, page), Ok((_, _, entry)) if entry.is_present())
 }
 
 /// Invalidate the TLB entries of every page in `[start, end)`.
@@ -434,6 +458,7 @@ where
         new_low_pd,
         LOW_FIRST_PD,
         LOW_LAST_PD,
+        false,
     )?;
     memory.table_mut(new_pdpt).entries[LOW_PDPT_SLOT] = repoint(parent_low, new_low_pd);
 
@@ -454,6 +479,7 @@ where
             new_high_pd,
             HIGH_FIRST_PD,
             HIGH_LAST_PD,
+            true,
         )?;
         memory.table_mut(new_pdpt).entries[HIGH_PDPT_SLOT] = repoint(parent_high, new_high_pd);
     }
@@ -462,6 +488,7 @@ where
     Ok(new_root)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clone_pd_window<M, F>(
     memory: &mut M,
     frames: &mut F,
@@ -470,6 +497,7 @@ fn clone_pd_window<M, F>(
     new_pd: Frame,
     first: usize,
     last: usize,
+    high: bool,
 ) -> KernelResult<()>
 where
     M: PageTableMemory + FrameMemory,
@@ -487,7 +515,7 @@ where
         check_frame(parent_pt)?;
         let new_pt = alloc_tracked(frames, owned)?;
         copy_table(memory, parent_pt, new_pt);
-        clone_user_leaves(memory, frames, owned, new_pt)?;
+        clone_user_leaves(memory, frames, owned, new_pt, high)?;
         memory.table_mut(new_pd).entries[index] = repoint(entry, new_pt);
     }
     Ok(())
@@ -498,6 +526,7 @@ fn clone_user_leaves<M, F>(
     frames: &mut F,
     owned: &mut Vec<Frame>,
     new_pt: Frame,
+    high: bool,
 ) -> KernelResult<()>
 where
     M: PageTableMemory + FrameMemory,
@@ -505,7 +534,14 @@ where
 {
     let entries = memory.table(new_pt).entries;
     for (index, entry) in entries.iter().copied().enumerate() {
-        if !entry.is_present() || !entry.is_user() {
+        if !entry.is_present() || entry.is_shared() {
+            // Shared cache pages keep the parent physical address; the caller
+            // owns the matching page-cache pin and duplicates it for the
+            // child after the address space has been cloned.
+            continue;
+        }
+        if !high && !entry.is_user() {
+            // Low supervisor identity leaves stay shared with the kernel.
             continue;
         }
         let source = Frame(entry.address());
@@ -523,6 +559,7 @@ fn clear_pd_window<M, F>(
     pd: Frame,
     first: usize,
     last: usize,
+    high: bool,
 ) -> KernelResult<()>
 where
     M: PageTableMemory,
@@ -548,7 +585,13 @@ where
         let pt = Frame(entry.address());
         let entries = memory.table(pt).entries;
         for (slot, leaf) in entries.iter().copied().enumerate() {
-            if !leaf.is_present() || !leaf.is_user() {
+            if !leaf.is_present() {
+                continue;
+            }
+            if leaf.is_shared() || (!high && !leaf.is_user()) {
+                if leaf.is_shared() {
+                    memory.table_mut(pt).entries[slot] = PageTableEntry::new();
+                }
                 continue;
             }
             memory.table_mut(pt).entries[slot] = PageTableEntry::new();

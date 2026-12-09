@@ -2,8 +2,9 @@
 
 Referencia de "qué hay y dónde va cada cosa" en el TCB. Se actualiza al crear o
 mover módulos, al cambiar APIs y al cerrar cada fase. Los contratos y el diseño
-se detallan en [`tecnica.md`](tecnica.md); este documento se centra en la
-organización física y en la frontera de confianza.
+se detallan en [`tecnica.md`](tecnica.md) y sus documentos de
+[`tecnica/`](tecnica/); este documento se centra en la organización física y en
+la frontera de confianza.
 
 ## 1. Vista general
 
@@ -21,8 +22,13 @@ kernel-core/
 ├── README.md               # propósito, módulos, estado y uso
 ├── LICENSE / NOTICE        # GPL-3.0-or-later y atribución
 ├── docs/
-│   ├── README.md           # índice de documentación
-│   ├── tecnica.md          # interfaces, diseño y limitaciones
+│   ├── README.md           # portal de documentación
+│   ├── tecnica.md          # índice técnico por dominio
+│   ├── tecnica/
+│   │   ├── 01-frontera-y-modulos.md
+│   │   ├── 02-paging-frames-dma.md
+│   │   ├── 03-cpu-irq-fpu-syscall.md
+│   │   └── 04-inicializacion-seguridad-testing.md
 │   └── estructura.md       # este documento
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
@@ -89,11 +95,11 @@ paging core, frame allocator o FPU.
 
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
-| `src/paging.rs` | `PageTableEntry`, `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory`, `clone_user_window`, `clear_user_window`, `with_root`, identity/direct map y W^X. | **[TCB crítico]** ~1.8k líneas, por encima del límite duro; dividir en `paging/{entry,builder,clone,tests}`. El kernel usa `user_space` para las dos regiones. No escribe CR3. |
-| `src/user_space.rs` | Constantes de la región alta (64 GiB, 64 MiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames de usuario de ambas regiones; nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
+| `src/paging.rs` | `PageTableEntry` (incluido `SOFTWARE_SHARED`, bit 9), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory`, `clone_user_window`, `clear_user_window`, `with_root`, identity/direct map y W^X. | **[TCB crítico]** ~1.8k líneas, por encima del límite duro; dividir en `paging/{entry,builder,clone,tests}`. El kernel usa `user_space` para las dos regiones. No escribe CR3. |
+| `src/user_space.rs` | Constantes de la región alta (64 GiB, 64 MiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames privados de ambas regiones, respeta `SOFTWARE_SHARED` (no libera el frame del page cache) y nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
 | `src/frame.rs` | `BitmapFrameAllocator` sobre el memory map UEFI: `init`, `alloc_frame`, `alloc_contiguous`, `free_frame`, `reserve_range`, contadores de asignación/liberación/doble free. | **[TCB crítico]** Reserva el primer MiB; el hint next-fit y los runs contiguos son parte del contrato de `DmaBuffer`. |
 | `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. |
-| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags`, `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X. |
+| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X y `SHARED` marca páginas del page cache. |
 | `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
 
 ### CPU, interrupciones, FPU y sincronización
@@ -105,7 +111,7 @@ paging core, frame allocator o FPU.
 | `src/fpu.rs` | `FpuState` de 512 bytes, `default_state`, `scratch_state`, `save_scratch_to`, `reset_scratch`, `restore`, `init` (CR0/CR4, FNINIT, FXSAVE) y símbolos de scratch para el asm. | **[asm] [TCB crítico]** Sin XSAVE/AVX; `OSXSAVE` se limpia para que AVX provoque `#UD` en vez de perderse. |
 | `src/sync.rs` | `SpinLock`, `SpinLockGuard` y `Once`. | No es justo y no soporta PI; nunca dormir con el lock tomado. |
 | `src/time.rs` | `Duration`, `Instant`, `ClockSource` y `Timer`. | Solo tipos/contratos; el reloj real y el tick están en `arch/x86_64/timer` y `kernel`. |
-| `src/task.rs` | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair vive en `kernel` y este trait no se usa allí. |
+| `src/task.rs` | `TaskId`, `ThreadId`, `TaskState` (incluye `Stopped`), `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair y la entrega de `SIGSTOP`/`SIGCONT` viven en `kernel` y este trait no se usa allí. |
 | `src/console.rs` | Trait `Console`, `write_str` y `NullConsole`. | El driver serie concreto vive en `kernel`/`kernel-drivers`. |
 | `src/error.rs` | `KernelError` y `KernelResult`; mapeo a `errno` de Linux. | Contrato de errores del TCB; `NotSupported` no debe ocultarse como éxito. |
 
@@ -177,13 +183,15 @@ Checklist para tocar el TCB:
 
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 96 tests. Por archivo: `paging` 21, `syscall` 16,
-  `frame` 9, `gdt`/`fpu`/`idt` 5 cada uno, `exceptions`/`cpu`/`dma` 4 cada uno,
-  `pe`/`sync`/`tss` 3 cada uno, `arch/x86_64/mod`/`mem`/`port`/`time` 2 cada
-  uno, y `apic`/`console`/`error`/`irq`/`task`/`timer` 1 cada uno (a fecha de
-  esta revisión).
-- **Smokes de guest**: en `kernel-tests` (boot, timer/preempt, FPU, virtio).
-  Este repo no lanza QEMU.
+- **Cobertura actual**: 118 tests. Por archivo: `paging` 21, `user_space` 19,
+  `syscall` 16, `frame` 12, `gdt`/`fpu`/`idt` 5 cada uno,
+  `exceptions`/`cpu`/`dma` 4 cada uno, `pe`/`sync`/`tss` 3 cada uno,
+  `arch/x86_64/mod`/`mem`/`port`/`time` 2 cada uno, y
+  `apic`/`console`/`error`/`irq`/`task`/`timer` 1 cada uno (a fecha de esta
+  revisión).
+- **Smokes de guest**: en `kernel-tests` (boot, timer/preempt, FPU, señales,
+  `mmap` file-backed con pins compartidos, job control, PTY, virtio, ext4 y
+  overlay). Este repo no lanza QEMU.
 - Los tests de host no ejecutan `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni
   `mov cr3`; las rutas privilegiadas se compilan solo en bare metal.
 
@@ -211,14 +219,16 @@ Checklist para tocar el TCB:
 
 ## 8. Notas de mantenimiento
 
-- `src/paging.rs` (~1.7k líneas) y `src/arch/x86_64/syscall.rs` (~1.1k)
+- `src/paging.rs` (~1.8k líneas) y `src/arch/x86_64/syscall.rs` (~1.1k)
   superan el límite duro. El estándar exige dividirlos antes de añadir más
   responsabilidades; los cortes naturales son `paging/{entry,builder,clone,tests}`
-  y `syscall/{frame,msr,asm,stack}`.
+  y `syscall/{frame,msr,asm,stack}`. `src/user_space.rs` ronda las 750 líneas y
+  se acerca al límite blando.
 - `src/arch/x86_64/{exceptions,syscall,gdt,tss,idt}.rs` y `src/fpu.rs` son
   asm/TCB crítico: cualquier cambio requiere tests de host, smoke de QEMU y
   revisión de la checklist de seguridad.
 - El layout de `InterruptFrame` (22 `u64`) es contrato compartido con `kernel`;
-  si cambia, actualiza `kernel` y `docs/tecnica.md` en el mismo bloque.
+  si cambia, actualiza `kernel` y los documentos de `docs/tecnica/` en el mismo
+  bloque.
 - La documentación de este archivo debe actualizarse en el mismo bloque que
   cree o mueva un módulo; si no, el bloque no está terminado.

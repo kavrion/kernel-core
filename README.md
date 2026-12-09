@@ -10,8 +10,8 @@ algunos wrappers de init/userland como deuda documentada con `// SAFETY:`.
 |---|---|
 | `arch` | fachada de arquitectura: `early_init`/`init` y constantes (x86_64 por ahora) |
 | `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
-| `paging` | builder de page tables 4 niveles, identity/direct map y compatibilidad de la ventana baja |
-| `user_space` | región alta de 64 MiB, clone/clear/destroy de address spaces, validación PTE y mprotect/munmap de usuario |
+| `paging` | builder de page tables 4 niveles, identity/direct map, bit software `SOFTWARE_SHARED` y compatibilidad de la ventana baja |
+| `user_space` | región alta de 64 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
 | `frame` | frame allocator bitmap con hint next-fit, runs contiguos y contadores de doble liberación |
 | `dma` | buffers DMA contiguos sobre la identidad, con acceso volátil y bounds checks |
 | `fpu` | estado x87/SSE por tarea con FXSAVE/FXRSTOR, scratch de usuario/kernel y CR0/CR4 |
@@ -19,7 +19,7 @@ algunos wrappers de init/userland como deuda documentada con `// SAFETY:`.
 | `irq` | máscaras de interrupción, `IrqGuard`, `InterruptController` |
 | `mem` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags`, traits de allocator/address space |
 | `sync` | `SpinLock`, `Once` |
-| `task` | `Task`, `Context`, `TaskState`, `Scheduler` trait |
+| `task` | `Task`, `Context`, `TaskState` (incluye `Stopped`), `Scheduler` trait |
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
 | `console` | trait `Console` y consola nula |
 | `error` | `KernelError` y mapeo a `errno` |
@@ -113,6 +113,35 @@ kernel) se comparten con el padre. La ventana debe estar alineada a 4 KiB y
 devuelven `NotSupported`. El clonado no activa CR3: el llamador decide cuándo
 cambiar de address space.
 
+### Page cache compartida y ownership
+
+`PageFlags::SHARED` (bit 7 de la máscara de política) se traduce en el bit
+software 9 `PageTableEntry::SOFTWARE_SHARED`; no es un bit de hardware. Una hoja
+marcada así pertenece al page cache global y el address space no puede liberar
+su frame.
+
+`user_space` aplica estas reglas de propiedad:
+
+| Región | Hoja presente | Dueño y comportamiento |
+|---|---|---|
+| Baja (`USER_BASE..USER_LIMIT`) | con `USER` | datos del proceso; se copian, protegen y liberan con el address space |
+| Baja | sin `USER` (supervisora) | alias de kernel compartido; nunca se copia, limpia ni libera |
+| Alta (`USER_HIGH_BASE..+64 MiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
+| Alta | con `SOFTWARE_SHARED` | página del page cache; se comparte por dirección y no se libera aquí |
+
+Consecuencias:
+
+- `clone_user_space` copia las hojas de datos a frames nuevos y comparte las
+  `SOFTWARE_SHARED`; el llamador duplica el pin del page cache para el hijo.
+- `clear_user_space` y `unmap_user_range` limpian las hojas compartidas sin
+  llamar a `free_frame`; el page cache libera la página cuando su pin llega a
+  cero.
+- `protect_user_range` conserva el marcador `SOFTWARE_SHARED` porque solo
+  reescribe `WRITABLE`, `USER` y `NO_EXECUTE`; volver desde `PROT_NONE` no
+  pierde la propiedad de la página.
+- `user_page_present` permite distinguir una VMA `PROT_NONE` materializada de
+  una que nunca tuvo page tables.
+
 ### Reutilización del root para exec
 
 `execve` no crea un address space nuevo: reutiliza el root del proceso actual
@@ -133,12 +162,12 @@ proceso. `paging` expone dos primitivas para ese camino:
   `NotSupported` sin limpiar nada de forma parcial. No toca los mapeos de
   kernel fuera de la ventana.
 
-La limpieza no libera los PT ni los frames de datos antiguos: todavía no hay
-API de `free`/VM, así que esos frames se filtran hasta que el address space se
-destruya o exista una ruta de liberación. El kernel debe dejar de usar esos
-frames en cuanto `clear_user_window` termina. Después de limpiar, el kernel
-carga la nueva imagen, llama a `reset_frame_for_exec` sobre el frame guardado
-y deja que el hook de salida reanude el proceso con el nuevo contexto.
+La limpieza de la ventana baja no libera los PT ni los frames de datos antiguos:
+es una primitiva de compatibilidad. El camino de `execve` del kernel usa
+`user_space::clear_user_space`, que sí libera los frames privados y respeta las
+hojas `SOFTWARE_SHARED`. Después de limpiar, el kernel carga la nueva imagen,
+llama a `reset_frame_for_exec` sobre el frame guardado y deja que el hook de
+salida reanude el proceso con el nuevo contexto.
 
 ## Reglas
 
@@ -156,19 +185,21 @@ allocator, LAPIC/timer periódico y entrada nativa `syscall` con retorno por
 `iretq` (con `int 0x80` como compatibilidad). Sobre esa base, F1 y F2 usan ya:
 mapping de user pages, entrada a ring 3, clonado/limpieza de la ventana de
 usuario, FPU/SSE por tarea, DMA contiguo, port I/O, APIC/timer, FS base y los
-helpers de frame. `kernel` consume `clone_user_window`, `with_root`,
-`clear_user_window` y `reset_frame_for_exec` en `fork`/`execve`, y registra los
-hooks de salida de syscall y de timer; la tabla de procesos, el scheduler y la
-política viven allí. F2 sigue en curso en `kernel` (poll/epoll bloqueantes,
-`/proc` dinámico, page cache y enlazador dinámico); este crate aporta los
-mecanismos que ya usa.
+helpers de frame. `kernel` consume `clone_user_space`, `clear_user_space`,
+`destroy_user_space`, `with_root` y `reset_frame_for_exec` en
+`fork`/`execve`/`exit`, y registra los hooks de salida de syscall y de timer;
+la tabla de procesos, el scheduler y la política viven allí. F2.1 quedó cerrado
+en `kernel` con page cache compartida (pins y `SOFTWARE_SHARED`) y job control
+de PTY (`SIGSTOP`/`SIGCONT`, `WUNTRACED`/`WCONTINUED` y `TaskState::Stopped`);
+este crate aporta los mecanismos de MMU y el vocabulario de estado.
 
-Faltan la liberación de frames/address spaces (free/VM), higher-half, SMP y
-per-CPU, XSAVE/AVX, IOAPIC/MSI y la división de `paging.rs`/`syscall.rs` según
-los límites de tamaño.
+La liberación de address spaces y de frames clonados ya existe
+(`destroy_user_space`); faltan la liberación genérica de frames de DMA/page
+cache, higher-half, SMP y per-CPU, XSAVE/AVX, IOAPIC/MSI y la división de
+`paging.rs`/`syscall.rs` según los límites de tamaño.
 
-Tests de host: **96 en este crate** (638 en el workspace a fecha de esta
-revisión). Los smokes de QEMU/OVMF viven en `kernel-tests`.
+Tests de host: **118 en este crate**. Los smokes de QEMU/OVMF viven en
+`kernel-tests`.
 
 ## Build
 
@@ -178,8 +209,16 @@ cargo test -p kernel-core
 
 ## Documentación
 
-- [`docs/README.md`](docs/README.md): índice, estado y por dónde empezar.
-- [`docs/tecnica.md`](docs/tecnica.md): interfaces, diseño y limitaciones.
+- [`docs/README.md`](docs/README.md): portal, estado y por dónde empezar.
+- [`docs/tecnica.md`](docs/tecnica.md): índice breve de los dominios técnicos.
+- [`docs/tecnica/01-frontera-y-modulos.md`](docs/tecnica/01-frontera-y-modulos.md):
+  propósito, frontera de confianza y visión de módulos.
+- [`docs/tecnica/02-paging-frames-dma.md`](docs/tecnica/02-paging-frames-dma.md):
+  `mem`, `paging`, `user_space`, `frame` y `dma`.
+- [`docs/tecnica/03-cpu-irq-fpu-syscall.md`](docs/tecnica/03-cpu-irq-fpu-syscall.md):
+  CPU, interrupciones, FPU, excepciones y entrada de syscall.
+- [`docs/tecnica/04-inicializacion-seguridad-testing.md`](docs/tecnica/04-inicializacion-seguridad-testing.md):
+  orden de inicialización, seguridad, testing y próximos pasos.
 - [`docs/estructura.md`](docs/estructura.md): árbol, TCB, dónde añadir código y
   tests, y límites del repo.
 
