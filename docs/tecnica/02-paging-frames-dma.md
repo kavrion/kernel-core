@@ -77,17 +77,18 @@ Para procesos con address spaces separados, la API pública vive en
 
 ```text
 USER_BASE..USER_LIMIT              ventana baja 0x0040_0000..0x0080_0000
-USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+64 MiB
+USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+256 MiB
 ```
 
 La ventana baja conserva el alias de identidad sobre los frames 4-8 MiB. La
-región alta es VA puro, sin hojas supervisoras, y se mapea en PML4 0 / PDPT 64.
+región alta empieza en 64 GiB, mide 256 MiB (`USER_HIGH_LIMIT` = 64 GiB +
+256 MiB), es VA puro, sin hojas supervisoras, y se mapea en PML4 0 / PDPT 64.
 Las tablas de kernel (identidad, direct map, imagen) se comparten; solo son
 privadas las tablas de usuario.
 
 ```rust
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-pub const USER_HIGH_SIZE: u64 = 64 * 1024 * 1024;
+pub const USER_HIGH_SIZE: u64 = 256 * 1024 * 1024;
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 pub enum UserAccess { Read, Write }
@@ -159,7 +160,7 @@ Contratos:
 
 - `clone_user_space` copia el root y crea un PDPT privado en PML4 0. Clona el
   PD y los PT de la ventana baja (PD 2..3) y, si existe, el PD y los PT de la
-  región alta (PD 0..31 de PDPT 64). En la ventana baja solo las hojas
+  región alta (PD 0..127 de PDPT 64). En la ventana baja solo las hojas
   presentes con `USER` son datos del proceso y reciben un frame nuevo copiado
   con `FrameMemory::copy_frame`; las supervisoras se comparten. En la región
   alta toda hoja presente no marcada `SOFTWARE_SHARED` es privada y se copia,

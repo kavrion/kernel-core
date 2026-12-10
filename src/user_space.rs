@@ -33,9 +33,9 @@ use crate::paging::{FrameMemory, FrameSource, PageTableEntry, PageTableMemory};
 
 /// Base of the per-process high user region (64 GiB).
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-/// Size of the high user region (64 MiB).
-pub const USER_HIGH_SIZE: u64 = 64 * 1024 * 1024;
-/// End of the high user region (exclusive): 64 GiB + 64 MiB.
+/// Size of the high user region (256 MiB).
+pub const USER_HIGH_SIZE: u64 = 256 * 1024 * 1024;
+/// End of the high user region (exclusive): 64 GiB + 256 MiB.
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 /// Kind of access validated against a user range.
@@ -179,7 +179,7 @@ where
 
 /// Release the user leaves and private window PTs of `root`.
 ///
-/// The low window and the first 64 MiB of `PDPT[64]` are walked. Low `USER`
+/// The low window and the private window of `PDPT[64]` are walked. Low `USER`
 /// leaves and every high leaf not marked [`PageTableEntry::SOFTWARE_SHARED`]
 /// are freed and cleared; low supervisor leaves and shared leaves are never
 /// freed. Then each present private PT is freed and its PD entry cleared. The

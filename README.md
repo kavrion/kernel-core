@@ -11,7 +11,7 @@ algunos wrappers de init/userland como deuda documentada con `// SAFETY:`.
 | `arch` | fachada de arquitectura: `early_init`/`init` y constantes (x86_64 por ahora) |
 | `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
 | `paging` | builder de page tables 4 niveles, identity/direct map, bit software `SOFTWARE_SHARED` y compatibilidad de la ventana baja |
-| `user_space` | región alta de 64 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
+| `user_space` | región alta de 256 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
 | `frame` | frame allocator bitmap con hint next-fit, runs contiguos y contadores de doble liberación |
 | `dma` | buffers DMA contiguos sobre la identidad, con acceso volátil y bounds checks |
 | `fpu` | estado x87/SSE por tarea con FXSAVE/FXRSTOR, scratch de usuario/kernel y CR0/CR4 |
@@ -48,7 +48,7 @@ scratch de kernel en ring 0. El módulo `fpu` expone `FpuState` de 512 bytes y
 `restore` (`FXRSTOR`) para que `kernel` guarde y restaure el estado por tarea.
 No hay XSAVE/AVX: `CR4.OSXSAVE` se limpia y AVX provoca `#UD`.
 
-La región alta de usuario vive en `0x10_0000_0000..+64 MiB` y se valida con
+La región alta de usuario vive en `0x10_0000_0000..+256 MiB` y se valida con
 page walk por PTE. La página de fault de ring 3 se entrega como `SIGSEGV` a
 través de `exceptions::set_page_fault_hook`; un fault de ring 0 sigue siendo
 diagnóstico y `halt`.
@@ -126,7 +126,7 @@ su frame.
 |---|---|---|
 | Baja (`USER_BASE..USER_LIMIT`) | con `USER` | datos del proceso; se copian, protegen y liberan con el address space |
 | Baja | sin `USER` (supervisora) | alias de kernel compartido; nunca se copia, limpia ni libera |
-| Alta (`USER_HIGH_BASE..+64 MiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
+| Alta (`USER_HIGH_BASE..+256 MiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
 | Alta | con `SOFTWARE_SHARED` | página del page cache; se comparte por dirección y no se libera aquí |
 
 Consecuencias:
