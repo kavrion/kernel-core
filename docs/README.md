@@ -45,7 +45,7 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entry de syscall. | Para tocar interrupciones, contexto, FPU o syscalls. | Implementador y reviewer. | fpu, exceptions, syscall |
 | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Orden de inicialización, seguridad, testing y próximos pasos. | Para arrancar el TCB, auditar W^X/`unsafe` o planificar deuda. | Implementador, reviewer e integrador. | Inicialización, Seguridad, Testing |
 | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidad por archivo, mapa de dependencias, TCB crítico, dónde añadir código/tests y límites. | Antes de crear o mover módulos, o para localizar código. | Implementador e integrador. | §1 Vista, §4 Dónde añadir, §5 Tests, §8 Notas |
-| [`../LICENSE`](../LICENSE) y [`../NOTICE`](../NOTICE) | Licencia GPL-3.0-or-later y atribución. | Distribución y cabeceras de archivos. | Integrador. | Texto legal |
+| [`../LICENSE`](../LICENSE) y [`../NOTICE`](../NOTICE) | Licencia dual GPL-3.0-or-later/comercial y atribución. | Distribución y cabeceras de archivos. | Integrador. | Texto legal |
 
 No hay `tests/`, `benches/`, `examples/` ni `scripts/` en el repo. La suite de
 host se ejecuta con `cargo test -p kernel-core`; los smokes que ejecutan

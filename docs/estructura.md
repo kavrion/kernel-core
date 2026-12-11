@@ -20,7 +20,7 @@ kernel-core/
 ├── Cargo.toml              # crate y dependencias (kernel-abi, kernel-boot)
 ├── rust-toolchain.toml     # Rust 1.100.0 y targets
 ├── README.md               # propósito, módulos, estado y uso
-├── LICENSE / NOTICE        # GPL-3.0-or-later y atribución
+├── LICENSE / NOTICE        # Doble licencia GPL-3.0-or-later/comercial y atribución
 ├── docs/
 │   ├── README.md           # portal de documentación
 │   ├── tecnica.md          # índice técnico por dominio
