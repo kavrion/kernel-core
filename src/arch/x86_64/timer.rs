@@ -9,6 +9,8 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use super::apic::LocalApic;
 use super::exceptions::InterruptFrame;
 
+pub use crate::time::{FALLBACK_REALTIME_EPOCH, realtime_epoch, set_realtime_epoch};
+
 /// Timer IRQ vector.
 pub const TIMER_VECTOR: u8 = 32;
 /// Initial count for the periodic timer (QEMU-friendly, not calibrated).

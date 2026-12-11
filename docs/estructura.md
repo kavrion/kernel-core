@@ -51,6 +51,9 @@ kernel-core/
     │   └── tests/support.rs# mocks de tablas/frames
     ├── frame.rs            # frame allocator bitmap y contadores
     ├── dma.rs              # buffers DMA contiguos
+    ├── mmio.rs             # ventanas MMIO validadas y seam de mapeo
+    ├── mmio_tests.rs       # tests host de claims, acceso y mapeo
+    ├── fb.rs               # ventana validada del framebuffer GOP
     ├── fpu.rs              # FXSAVE/FXRSTOR y scratch por tarea
     ├── cpu.rs              # CPU id, hlt, TSC, CR3, FS base y features
     ├── irq.rs              # máscaras, IrqGuard e InterruptController
@@ -91,7 +94,7 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/port.rs` | `inb/inw/inl`, `outb/outw/outl` para I/O BAR legacy. | **[TCB crítico]** Instrucciones privilegiadas; el llamador debe elegir puertos del kernel. En host son no-op. |
 | `src/arch/x86_64/user.rs` | `enter(entry, stack_top)`: montaje de selectores de usuario y salto a ring 3. | **[asm] [TCB crítico]** Exige page tables, GDT y gate `0x80` ya instalados. |
 
-### Memoria y DMA
+### Memoria, DMA y framebuffer
 
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
@@ -99,6 +102,8 @@ paging core, frame allocator o FPU.
 | `src/user_space.rs` | Constantes de la región alta (64 GiB, 256 MiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames privados de ambas regiones, respeta `SOFTWARE_SHARED` (no libera el frame del page cache) y nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
 | `src/frame.rs` | `BitmapFrameAllocator` sobre el memory map UEFI: `init`, `alloc_frame`, `alloc_contiguous`, `free_frame`, `reserve_range`, contadores de asignación/liberación/doble free. | **[TCB crítico]** Reserva el primer MiB; el hint next-fit y los runs contiguos son parte del contrato de `DmaBuffer`. |
 | `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. |
+| `src/mmio.rs` | `MmioRegion` valida base/longitud, reclama un rango físico único (máx. 32) y expone lectura/escritura volátil de 8/16/32/64 bits y slices; `MmioMapper` es el seam `unsafe` para mapear con page tables. `MmioAccess` abstrae el acceso para mocks. | **[TCB crítico]** Los accesos a registros usan `read_volatile`/`write_volatile` en bloques `unsafe` con `// SAFETY:`; `MmioMapper` es un trait `unsafe` y los slices de test usan `from_raw_parts`. `Drop` libera el claim pero no desmapea. `test_buffer` solo existe en `cfg(test)` o feature `host-test`. |
+| `src/fb.rs` | `FbMem` valida `base`, geometría y overflow del framebuffer GOP; `with_mut` expone un prefijo mutable con bounds check; `from_test_buffer` (solo `cfg(test)`) respalda los tests de host con un `Vec<u8>`. | **[TCB crítico]** Único `unsafe` de framebuffer del árbol (`from_raw_parts_mut`); no es `Clone`/`Copy` y solo admite una ventana viva. |
 | `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X y `SHARED` marca páginas del page cache. |
 | `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
 
@@ -131,6 +136,8 @@ lib.rs
 ├── user_space.rs -> mem, paging, arch (USER_BASE/LIMIT)
 ├── frame.rs -> mem, kernel-boot
 ├── dma.rs -> frame, mem
+├── mmio.rs -> mem, sync, error (MmioMapper usa PageFlags)
+├── fb.rs -> kernel-boot (FramebufferInfo), error
 ├── fpu.rs -> (asm/CR0/CR4)
 ├── cpu.rs -> arch
 ├── irq.rs -> (asm condicional)
@@ -164,6 +171,8 @@ Reglas:
 | Nuevo backend de page tables | `src/paging.rs` | Implementa `PageTableMemory`/`FrameSource`; no metas `unsafe` en el builder. Si el archivo crece, divide primero en `paging/`. |
 | Nuevo allocator de frames | `src/frame.rs` o módulo nuevo | Implementa la misma contabilidad (`free_frames`, `reserve_range`, runs contiguos) y añade tests de borde (cero, sin espacio, cruce de palabra, primer MiB). |
 | Nuevo buffer DMA | `src/dma.rs` | Mantén bounds checks con `checked_add`, volatile y fences; documenta si el dispositivo puede escribir y quién libera los frames. |
+| Nuevo acceso al framebuffer | `src/fb.rs` | Valida base/geometría/overflow, limita el rango con `with_mut` y no añadas otro `from_raw_parts_mut`; la consola F4.0 consume esta API. |
+| Nueva ventana MMIO | `src/mmio.rs` | Valida base/longitud, reclama el rango, mantén el puntero encapsulado y añade un test host con `test_buffer`; el mapeo real va por `MmioMapper` en `kernel`. |
 | Nueva arquitectura | `src/arch/<arch>/` | Implementa la misma fachada (`early_init`/`init`, GDT/TSS/IDT/IRQ/timer/syscall) sin filtrar tipos x86 al resto del kernel. |
 | Nuevo test host | `#[cfg(test)] mod tests` del archivo | Sin instrucciones privilegiadas ni QEMU; usa mocks de `PageTableMemory`/`FrameSource`. |
 
@@ -183,10 +192,10 @@ Checklist para tocar el TCB:
 
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 118 tests. Por archivo: `paging` 21, `user_space` 19,
-  `syscall` 16, `frame` 12, `gdt`/`fpu`/`idt` 5 cada uno,
-  `exceptions`/`cpu`/`dma` 4 cada uno, `pe`/`sync`/`tss` 3 cada uno,
-  `arch/x86_64/mod`/`mem`/`port`/`time` 2 cada uno, y
+- **Cobertura actual**: 139 tests. Por archivo: `paging` 21, `user_space` 19,
+  `syscall` 16, `frame` 12, `fb` 12, `gdt`/`fpu`/`idt` 5 cada uno,
+  `exceptions`/`cpu`/`dma` 4 cada uno, `mmio` 8, `pe`/`sync`/`tss`/`time` 3 cada uno,
+  `arch/x86_64/mod`/`mem`/`port` 2 cada uno, y
   `apic`/`console`/`error`/`irq`/`task`/`timer` 1 cada uno (a fecha de esta
   revisión).
 - **Smokes de guest**: en `kernel-tests` (boot, timer/preempt, FPU, señales,
@@ -215,6 +224,8 @@ Checklist para tocar el TCB:
   de tests y `todo!`/`unimplemented!`.
 - `unsafe` fuera del TCB: este crate es el TCB, pero cada bloque debe tener su
   `// SAFETY:` y una API segura; no se acepta `unsafe` "por comodidad".
+- Punteros o slices crudos al framebuffer: todo acceso pasa por
+  `fb::FbMem::with_mut`; no se reconstruye `FramebufferInfo::base`.
 - Artefactos de build, secretos, rutas absolutas locales o datos de entorno.
 
 ## 8. Notas de mantenimiento

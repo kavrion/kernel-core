@@ -14,10 +14,12 @@ algunos wrappers de init/userland como deuda documentada con `// SAFETY:`.
 | `user_space` | región alta de 256 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
 | `frame` | frame allocator bitmap con hint next-fit, runs contiguos y contadores de doble liberación |
 | `dma` | buffers DMA contiguos sobre la identidad, con acceso volátil y bounds checks |
+| `fb` | ventana validada del framebuffer GOP; `FbMem::with_mut` es el único acceso mutable al firmware |
 | `fpu` | estado x87/SSE por tarea con FXSAVE/FXRSTOR, scratch de usuario/kernel y CR0/CR4 |
 | `cpu` | CPU id, `hlt`, TSC, CR3, features |
 | `irq` | máscaras de interrupción, `IrqGuard`, `InterruptController` |
 | `mem` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags`, traits de allocator/address space |
+| `mmio` | ventanas MMIO validadas: claim físico único, acceso volátil 8/16/32/64 y slices, y seam `MmioMapper` para mapear con page tables |
 | `sync` | `SpinLock`, `Once` |
 | `task` | `Task`, `Context`, `TaskState` (incluye `Stopped`), `Scheduler` trait |
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
@@ -169,12 +171,26 @@ hojas `SOFTWARE_SHARED`. Después de limpiar, el kernel carga la nueva imagen,
 llama a `reset_frame_for_exec` sobre el frame guardado y deja que el hook de
 salida reanude el proceso con el nuevo contexto.
 
+### Framebuffer (F4.0)
+
+`fb::FbMem` valida el `FramebufferInfo` del firmware (`base != 0`,
+`stride >= width * 4`, `size >= stride * height`, sin overflow) y es la única
+API que convierte el framebuffer en un slice mutable. `with_mut(len, f)`
+comprueba que `1 <= len <= size` y pasa a `f` un `&mut [u8]`; el único
+`unsafe` del módulo es `from_raw_parts_mut`, protegido por la identidad
+firmware/kernel y por la propiedad exclusiva de `FbMem` (no es `Clone`/`Copy`
+y solo puede existir una ventana viva). La consola F4.0 y `kernel-gfx` deben
+consumir esta API y no volver a convertir `base` en puntero. En host,
+`FbMem::from_test_buffer` permite probar los mismos límites con un `Vec<u8>`.
+
 ## Reglas
 
 - `unsafe` solo aquí, con `// SAFETY:` y API segura alrededor.
 - Sin `static mut`; estado per-CPU o con locks.
 - Sin `unwrap`/`expect` en rutas de kernel.
 - No depende de servicios (`fs`, `net`, `drivers`); solo de `kernel-abi`/`kernel-boot`.
+- El framebuffer solo se accede con `fb::FbMem`; ningún otro crate debe
+  reconstruir un puntero desde `FramebufferInfo::base`.
 - Los tests de host compilan el crate con `std` pero sin ejecutar instrucciones
   privilegiadas (`hlt`, `cli`, `lgdt`, `lidt`) fuera de `not(test)`.
 
@@ -196,9 +212,15 @@ este crate aporta los mecanismos de MMU y el vocabulario de estado.
 La liberación de address spaces y de frames clonados ya existe
 (`destroy_user_space`); faltan la liberación genérica de frames de DMA/page
 cache, higher-half, SMP y per-CPU, XSAVE/AVX, IOAPIC/MSI y la división de
-`paging.rs`/`syscall.rs` según los límites de tamaño.
+`paging.rs`/`syscall.rs` según los límites de tamaño. El acceso de bajo nivel
+al framebuffer para la futura consola F4.0 queda encapsulado en
+`fb::FbMem`; falta construir la consola y migrar el patrón de arranque. F4.1
+incorpora `mmio::MmioRegion` para registros de dispositivo: valida y reclama el
+rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
+`MmioMapper`, que `kernel` debe implementar con `PageTableBuilder`; no hay unmap
+automático, IOMMU ni cambios de caché posteriores al mapeo.
 
-Tests de host: **118 en este crate**. Los smokes de QEMU/OVMF viven en
+Tests de host: **139 en este crate** (8 de `mmio`). Los smokes de QEMU/OVMF viven en
 `kernel-tests`.
 
 ## Build
@@ -214,7 +236,7 @@ cargo test -p kernel-core
 - [`docs/tecnica/01-frontera-y-modulos.md`](docs/tecnica/01-frontera-y-modulos.md):
   propósito, frontera de confianza y visión de módulos.
 - [`docs/tecnica/02-paging-frames-dma.md`](docs/tecnica/02-paging-frames-dma.md):
-  `mem`, `paging`, `user_space`, `frame` y `dma`.
+  `mem`, `paging`, `user_space`, `frame`, `dma`, `fb` y `mmio`.
 - [`docs/tecnica/03-cpu-irq-fpu-syscall.md`](docs/tecnica/03-cpu-irq-fpu-syscall.md):
   CPU, interrupciones, FPU, excepciones y entrada de syscall.
 - [`docs/tecnica/04-inicializacion-seguridad-testing.md`](docs/tecnica/04-inicializacion-seguridad-testing.md):

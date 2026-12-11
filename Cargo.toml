@@ -6,6 +6,10 @@ rust-version = "1.100"
 license = "GPL-3.0-or-later"
 description = "kernel trusted core: arch, memory, IRQ, sync, CPU and time"
 
+[features]
+# Host-test backing for `mmio::MmioRegion`; enabled by dependents' dev-deps.
+host-test = []
+
 [dependencies]
 kernel-abi = { path = "../kernel-abi" }
 kernel-boot = { path = "../kernel-boot" }

@@ -24,10 +24,15 @@ expone como `unsafe fn` con contrato explícito.
 
 | Grupo | Módulos | Detalle |
 |---|---|---|
-| Memoria y DMA | `mem`, `paging`, `user_space`, `frame`, `dma` | [02-paging-frames-dma.md](02-paging-frames-dma.md) |
+| Memoria, DMA y framebuffer | `mem`, `paging`, `user_space`, `frame`, `dma`, `fb` | [02-paging-frames-dma.md](02-paging-frames-dma.md) |
 | CPU, interrupciones y entrada | `arch/x86_64::{port,apic,user}`, `fpu`, `sync`, `irq`, `cpu`, `task`, `time`, `pe`, `console`, `error`, `arch/x86_64::{exceptions,syscall}` | [03-cpu-irq-fpu-syscall.md](03-cpu-irq-fpu-syscall.md) |
 | Inicialización, seguridad y testing | orden de arranque, invariantes de seguridad, suite y deuda | [04-inicializacion-seguridad-testing.md](04-inicializacion-seguridad-testing.md) |
 
 Los contratos de cada grupo viven en el documento enlazado. Este archivo solo
 fija el propósito y la frontera; las firmas, tablas de bits y límites se
 detallan en el dominio correspondiente.
+
+El framebuffer del firmware queda detrás de `fb::FbMem`: la consola y
+`kernel-gfx` consumen `with_mut` y no reconstruyen un puntero desde
+`FramebufferInfo::base`. El único `unsafe` de esa ruta es el
+`core::slice::from_raw_parts_mut` del módulo.

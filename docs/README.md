@@ -41,7 +41,7 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 | [`../README.md`](../README.md) | Propósito, módulos, ABI de syscalls, estado y reglas del TCB. | Primera lectura o consulta rápida de responsabilidades. | Implementador, reviewer, integrador. | Módulos, Syscalls, Reglas, Estado |
 | [`tecnica.md`](tecnica.md) | Índice breve: tabla de dominios y regla de lectura. | Para elegir el documento de detalle correcto. | Implementador y reviewer. | Documentos, Regla de lectura |
 | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) | Propósito, frontera TCB/safe Rust y visión de módulos. | Antes de añadir responsabilidades o revisar el alcance. | Implementador y reviewer. | Frontera, Visión de módulos |
-| [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem`, `paging`, `user_space`, `frame`, `dma` y ownership de `SOFTWARE_SHARED`. | Para entender o cambiar MMU, address spaces, frames o DMA. | Implementador y reviewer. | mem, paging, frame, dma |
+| [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem`, `paging`, `user_space`, `frame`, `dma` y `fb`; ownership de `SOFTWARE_SHARED` y ventana del framebuffer. | Para entender o cambiar MMU, address spaces, frames, DMA o el acceso al framebuffer. | Implementador y reviewer. | mem, paging, frame, dma, fb |
 | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entry de syscall. | Para tocar interrupciones, contexto, FPU o syscalls. | Implementador y reviewer. | fpu, exceptions, syscall |
 | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Orden de inicialización, seguridad, testing y próximos pasos. | Para arrancar el TCB, auditar W^X/`unsafe` o planificar deuda. | Implementador, reviewer e integrador. | Inicialización, Seguridad, Testing |
 | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidad por archivo, mapa de dependencias, TCB crítico, dónde añadir código/tests y límites. | Antes de crear o mover módulos, o para localizar código. | Implementador e integrador. | §1 Vista, §4 Dónde añadir, §5 Tests, §8 Notas |
@@ -62,6 +62,8 @@ hardware están fuera.
 | ¿Cómo se valida un puntero de usuario antes de copiar? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging (user_space) | [`../src/user_space.rs`](../src/user_space.rs) (`validate_user_range`, `write_user_bytes`) | Tests de `user_space` |
 | ¿Cómo se convierte un page fault de ring 3 en `SIGSEGV`? | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §exceptions | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs), `kernel/src/process` | `high-smoke.py`, `signal-smoke.py` |
 | ¿Cómo se reserva memoria física contigua para un driver? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §frame/dma | [`../src/frame.rs`](../src/frame.rs), [`../src/dma.rs`](../src/dma.rs) | Tests de `frame` (12) y `dma` (4) |
+| ¿Cómo se accede a registros MMIO de forma segura? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §mmio | [`../src/mmio.rs`](../src/mmio.rs) (`MmioRegion`, `MmioMapper`) | Tests de `mmio` (8) |
+| ¿Cómo accede la consola al framebuffer sin `unsafe`? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §fb | [`../src/fb.rs`](../src/fb.rs) | Tests de `fb` (12) |
 | ¿Cómo se guarda x87/SSE por tarea y por qué AVX falla? | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §fpu | [`../src/fpu.rs`](../src/fpu.rs) | Tests de `fpu` (5), `fpu-smoke.py` |
 | ¿En qué orden se inicializan GDT, TSS, IDT, FPU y syscall? | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) §inicialización | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs), [`../src/arch.rs`](../src/arch.rs) | `init_builds_tables_without_privileged_instructions` |
 | ¿Cómo se evita un mapeo W^X? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §mem/paging | [`../src/mem.rs`](../src/mem.rs), [`../src/paging.rs`](../src/paging.rs) | Tests de `mem` y `paging` |
@@ -87,16 +89,18 @@ hardware están fuera.
 | Address spaces | [`../src/user_space.rs`](../src/user_space.rs) | Región alta, clonado/limpieza/destrucción, ownership de `SOFTWARE_SHARED`, validación por PTE y mprotect/munmap. | `USER_HIGH_BASE`, `UserAccess`, `validate_user_range`, `clone_user_space`, `clear_user_space`, `destroy_user_space`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` | 19 |
 | Frame allocator | [`../src/frame.rs`](../src/frame.rs) | Bitmap sobre el mapa UEFI, next-fit, runs contiguos y contadores. | `BitmapFrameAllocator::{new, init, alloc_frame, alloc_contiguous, free_frame, reserve_range}` y contadores | 12 |
 | DMA | [`../src/dma.rs`](../src/dma.rs) | Buffers contiguos sobre identidad, acceso volátil y bounds checks. | `DmaBuffer::{alloc, phys, frame, len, as_slice, as_mut_slice, read_*, write_*}` | 4 |
+| Framebuffer | [`../src/fb.rs`](../src/fb.rs) | Ventana GOP validada; único acceso mutable al firmware y único `unsafe` de framebuffer del TCB. | `FbMem::{new, from_info, with_mut, base, len, is_empty, width, height, stride, bytes_per_pixel, format}`, `BYTES_PER_PIXEL` | 12 |
 | FPU | [`../src/fpu.rs`](../src/fpu.rs) | Estado x87/SSE por tarea con FXSAVE/FXRSTOR. | `FpuState`, `default_state`, `scratch_state`, `save_scratch_to`, `reset_scratch`, `restore`, `init` | 5 |
 | CPU | [`../src/cpu.rs`](../src/cpu.rs) | `hlt`, TSC, CR3, FS base, cambio de address space y features. | `CpuId`, `current`, `halt`, `rdtsc`, `read_cr3`, `write_cr3`, `read_fs_base`, `write_fs_base`, `switch_address_space`, `CpuFeatures` | 4 |
 | IRQ | [`../src/irq.rs`](../src/irq.rs) | Máscaras, `IrqGuard` e `InterruptController`. | `InterruptState`, `disable`, `enable`, `restore`, `IrqGuard`, `IrqNumber`, `InterruptController` | 1 |
 | Memoria | [`../src/mem.rs`](../src/mem.rs) | Vocabulario de direcciones, frames, páginas, flags (incluido `SHARED`) y traits. | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (`SHARED`), `FrameAllocator`, `AddressSpace` | 2 |
+| MMIO | [`../src/mmio.rs`](../src/mmio.rs) | Ventanas MMIO validadas, claim físico único, acceso volátil y seam `MmioMapper`. | `MmioRegion` (`map`, `map_with_flags`, `read_*`, `write_*`, `read_slice`, `write_slice`), `MmioAccess`, `MmioMapper`, `MAX_MMIO_CLAIMS` | 8 |
 | Sincronización | [`../src/sync.rs`](../src/sync.rs) | `SpinLock` y `Once`. | `SpinLock`, `SpinLockGuard`, `Once` | 3 |
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración e instante. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer` | 3 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
 
-Total: **118 tests de host**. La tabla resume responsabilidades; el detalle de
+Total: **139 tests de host**. La tabla resume responsabilidades; el detalle de
 firmas y contratos está en `tecnica/02-paging-frames-dma.md` y
 `tecnica/03-cpu-irq-fpu-syscall.md` (índice en `tecnica.md`).
 
@@ -137,6 +141,12 @@ firmas y contratos está en `tecnica/02-paging-frames-dma.md` y
 - `DmaBuffer` es `Copy` y aliasa los mismos frames; no tiene `Drop`, así que sus
   frames se filtran hasta que exista una ruta de liberación. En host los
   accesos devuelven `None` y solo se prueba la contabilidad.
+- `fb::FbMem` es la única vía de acceso al framebuffer del firmware: valida
+  base, geometría y overflow, expone `with_mut(len, f)` con un `&mut [u8]`
+  limitado a la ventana y no es `Clone`/`Copy`. Solo puede existir una ventana
+  viva; su único `unsafe` es el `from_raw_parts_mut` que confía en la identidad
+  firmware/kernel. `kernel` y `kernel-gfx` no deben reconstruir un puntero
+  desde `FramebufferInfo::base`.
 - Los hooks (`set_syscall_exit_hook`, `set_timer_hook`,
   `set_page_fault_hook`) son mecanismo; la política de scheduler, entrega de
   señales y reaping vive en `kernel`.
@@ -168,13 +178,13 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (118) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, FPU, locks, tiempo, frame de interrupción y syscall entry. | `cargo test -p kernel-core --offline` |
+| Host (139) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción y syscall entry. | `cargo test -p kernel-core --offline` |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 
 Reparto orientativo: `paging` 21, `user_space` 19, `syscall` 16, `frame` 12,
-GDT/FPU/IDT 5 cada uno, excepciones/CPU/DMA 4 cada uno, y el resto de módulos
-entre 1 y 3. El total y el reparto se actualizan al cerrar cada bloque.
+`fb` 12, GDT/FPU/IDT 5 cada uno, excepciones/CPU/DMA 4 cada uno, y el resto de
+módulos entre 1 y 3. El total y el reparto se actualizan al cerrar cada bloque.
 
 Los smokes de guest, desde la raíz del workspace y con la imagen generada antes
 con `cargo xtask image`:
@@ -214,6 +224,15 @@ de PTY.
 - `src/paging.rs` (~1.8k líneas) y `src/arch/x86_64/syscall.rs` (~1.1k) superan
   el límite duro de 800 líneas. Deben dividirse antes de añadir más
   responsabilidades.
+- El acceso al framebuffer ya está encapsulado en `fb::FbMem`, pero la consola
+  F4.0 (cursor, scroll, fuentes y salida de logs) y la migración del patrón de
+  `kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar
+  `with_mut`; no se admite otro puntero al framebuffer.
+- `mmio::MmioRegion` no desmapea al caer: `Drop` libera el claim físico, pero el
+  mapeo sigue en page tables y el llamador debe retirarlo con su `MmioMapper`.
+  No hay IOMMU ni cambios de atributos de caché después de mapear; `kernel`
+  debe aportar el mapper real (`PageTableBuilder` con `with_root`), la
+  asignación DMA y el probe del dispositivo.
 - La entrada temprana usa una pila estática de 16 KiB y un pool de 7 pilas de
   16 KiB; el scheduler de `kernel` usa pilas de 64 KiB en el heap porque las
   estáticas desbordaban con `fork` + busybox. No cambiar el contrato de

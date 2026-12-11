@@ -231,3 +231,118 @@ son `Copy` (los handles se copian a descriptores), así que las copias aliasan
 la misma memoria física. No hay `Drop`: los frames se filtran hasta que exista
 una API de liberación. En host no hay identidad: los slices son vacíos y los
 accesos devuelven `None`, pero la contabilidad del allocator se prueba igual.
+
+## 5. fb
+
+`FbMem` es la única ventana de acceso al framebuffer que deja el firmware
+(GOP). Sustituye el patrón de convertir `FramebufferInfo::base` en `*mut u8`
+desde `kernel` o `kernel-gfx`; a partir de F4.0 la consola debe usarlo.
+
+```rust
+pub const BYTES_PER_PIXEL: u32 = 4;
+
+pub struct FbMem { /* campos privados */ }
+
+impl FbMem {
+    pub fn new(
+        base: u64,
+        size: u64,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> KernelResult<Self>;
+
+    pub fn from_info(info: FramebufferInfo) -> KernelResult<Self>;
+
+    pub const fn base(&self) -> u64;
+    pub const fn len(&self) -> usize;
+    pub const fn is_empty(&self) -> bool;
+    pub const fn width(&self) -> u32;
+    pub const fn height(&self) -> u32;
+    pub const fn stride(&self) -> u32;
+    pub const fn bytes_per_pixel(&self) -> u32;
+    pub const fn format(&self) -> PixelFormat;
+
+    pub fn with_mut<R>(
+        &mut self,
+        len: usize,
+        f: impl FnOnce(&mut [u8]) -> R,
+    ) -> KernelResult<R>;
+}
+```
+
+Contratos:
+
+- `new` y `from_info` rechazan `base == 0`, `width == 0`, `height == 0`,
+  `stride < width * 4`, `size < stride * height`, `base + size` que desborde
+  `u64` y tamaños que no quepan en `isize`. `size` puede ser mayor que
+  `stride * height` (padding del firmware); `len()` devuelve la ventana
+  completa.
+- Solo puede existir una `FbMem` viva en bare metal. El constructor usa un
+  `AtomicBool` y devuelve `AlreadyExists` si ya hay otra; `Drop` libera el
+  claim. `FbMem` no es `Clone`/`Copy` para que no haya dos `&mut [u8]` sobre
+  los mismos bytes.
+- `with_mut(len, f)` exige `1 <= len <= FbMem::len()` y no llama a `f` si el
+  rango está vacío o fuera de la ventana. El closure recibe un prefijo mutable de
+  exactamente `len` bytes y no puede conservarlo al volver.
+- El único `unsafe` del framebuffer es el `core::slice::from_raw_parts_mut`
+  de `with_mut`. El `// SAFETY:` se apoya en que el kernel identity-mapea la
+  ventana completa del firmware, en que `base` y la geometría ya fueron
+  validados y en que `&mut self` más el claim garantizan acceso exclusivo.
+- En host no hay identidad. `from_test_buffer(base, Vec<u8>, width, height,
+  stride)` (solo `cfg(test)`) valida las mismas invariantes y respalda
+  `with_mut` con el `Vec`; una `FbMem` creada con `new` y sin buffer devuelve
+  `NotSupported` en tests en vez de desreferenciar una dirección de firmware.
+
+Regla de mantenimiento: ningún otro módulo de `kernel-core`, `kernel` o
+`kernel-gfx` debe volver a convertir `FramebufferInfo::base` en puntero ni
+crear slices sobre el framebuffer. Toda la escritura pasa por
+`FbMem::with_mut`.
+
+## 6. mmio (F4.1)
+
+`MmioRegion` es la ventana segura para registros de dispositivo. `map` y
+`map_with_flags` validan base física y longitud, reclaman el rango exacto en un
+registro global acotado (`MAX_MMIO_CLAIMS = 32`), redondean solo el mapeo a
+páginas y delegan el mapeo en `MmioMapper`. `MmioMapper` es un trait `unsafe`: el implementador debe
+instalar un mapeo supervisor, escribible, no ejecutable y estable para el rango
+físico completo y devolver una base virtual alineada a página. `kernel-core` no
+toca CR3 ni crea mapeos por sí mismo; `kernel` implementa el trait con
+`PageTableBuilder` (por ejemplo `with_root`) y los frames del allocator.
+
+`map_with_flags` permite elegir `CACHE_DISABLE` para registros o
+`WRITE_COMBINE` para ventanas tipo framebuffer; la integración con el mapeo
+existente de `kernel/src/init.rs` debe conservar esos atributos. La dirección
+virtual devuelta puede incluir un desplazamiento dentro de la primera página;
+`base()` conserva `virt + (phys & 0xfff)` y los accesos son relativos a ese
+byte cero. Los métodos `read_u8/u16/u32/u64` y `write_*` son
+volátiles, comprueban límites y exigen alineación absoluta; `read_slice` y
+`write_slice` copian bytes volátiles. Los accesos a registros usan
+`read_volatile`/`write_volatile` en bloques `unsafe` con su `// SAFETY:`;
+además, `MmioMapper` es un trait `unsafe` y `test_bytes`/`test_bytes_mut`
+reconstruyen un slice del backing de test con `from_raw_parts`.
+
+`MmioRegion` es `Send` pero no `Sync`: leer registros desde varios hilos es una
+decisión del driver y requiere un `SpinLock`. `Drop` libera el claim físico,
+pero no desmapea; el mapeo sigue vivo hasta que el `MmioMapper` lo retire. No
+hay IOMMU, cambios de atributos de caché posteriores al mapeo ni mapeos de
+usuario. `MmioAccess` abstrae el acceso para que los tests usen mocks;
+`MmioRegion::test_buffer`/`test_buffer_with` (solo `cfg(test)` o feature
+`host-test`) respaldan la ventana con heap y reclaman un rango físico sintético
+para probar colisiones sin tocar hardware.
+
+Glue pendiente en `kernel`:
+
+1. Implementar `unsafe impl MmioMapper` con `with_frames(|frames| { let mut
+   builder = PageTableBuilder::with_root(IdentityPageMemory, frames, root)?;
+   ... })`, donde `root` sale de `Frame::from_number(cpu::read_cr3() >> 12)`.
+   Elegir una ventana virtual de kernel reservada (por ejemplo
+   `0xffff_a000_0000_0000`), mapear página a página con
+   `READ | WRITE | CACHE_DISABLE` y ejecutar `flush_tlb_range`.
+2. Asignar `DmaBuffer` contiguos para descriptores, avail y used con
+   `with_frames`, respetar `QueueLayout` (alineaciones 16/2/4) y publicar
+   `VirtioQueue` con `phys() + offset`.
+3. Enumerar PCI con `LegacyPciConfig`, comprobar `1af4:1040..=107f` y llamar a
+   `ModernVirtioPci::probe`; después `reset`, `ACK|DRIVER`,
+   `negotiate_features(VERSION_1, true)`, `setup_queue`, `DRIVER_OK` y polling
+   de ISR/used. Sin MSI-X ni IOMMU.

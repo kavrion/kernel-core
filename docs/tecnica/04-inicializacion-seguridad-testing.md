@@ -25,17 +25,23 @@ Volver al [índice](../tecnica.md).
 - KASLR, higher-half, SMEP y SMAP siguen pendientes; hoy no se activan y no se
   deben anunciar como disponibles. `CpuFeatures::detect` todavía no lee CPUID.
 - `unsafe` auditado por release; Miri en tests de host donde aplique.
-- Sin `static mut`; `SpinLock`/per-CPU.
+- El framebuffer del firmware solo se toca a través de `fb::FbMem`. Su único
+  `unsafe` es `core::slice::from_raw_parts_mut`; `kernel` y `kernel-gfx` no
+  deben reconstruir un puntero desde `FramebufferInfo::base`.
+- Sin `static mut`; `SpinLock`/per-CPU. El claim de `FbMem` es un `AtomicBool`
+  con liberación en `Drop`. `MmioRegion` reclama el rango físico en una tabla
+  acotada con `SpinLock`, comprueba límites/alineación antes de cada acceso y
+  solo usa volátiles dentro de bloques `unsafe` con `// SAFETY:`.
 - `FXSAVE`/`FXRSTOR` solo se habilitan con `CR0.EM`/`TS` limpios y
   `CR4.OSFXSR`; `OSXSAVE` se limpia para que AVX no pierda estado sin guardar.
 
 ## 3. Testing
 
-- **118 tests de host en este crate**: tipos, flags, page tables con mocks,
-  frame allocator, DMA, FPU, locks, tiempo, frame de interrupción, syscall
-  entry, address spaces y ownership de páginas compartidas sin ejecutar
-  instrucciones privilegiadas. `user_space` aporta 19, `paging` 21 y `syscall`
-  16.
+- **139 tests de host en este crate**: tipos, flags, page tables con mocks,
+  frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, frame
+  de interrupción, syscall entry, address spaces y ownership de páginas
+  compartidas sin ejecutar instrucciones privilegiadas. `user_space` aporta 19,
+  `paging` 21, `syscall` 16, `fb` 12 y `mmio` 8.
 - Smokes de guest en QEMU/OVMF (`kernel-tests`) para `hlt`/`cli`/CR3, timer,
   preempción, FPU, señales, `mmap` file-backed con pins compartidos, job
   control y PTY. Este repo no ejecuta QEMU.
@@ -56,3 +62,6 @@ Volver al [índice](../tecnica.md).
 6. XSAVE/AVX cuando el soporte de FPU por tarea se amplíe.
 7. Invalidación/unmap atómico de pins para que tmpfs pueda compartir páginas;
    hoy solo los inodos inmutables son `cache_sharable`.
+8. Construir la consola F4.0 sobre `fb::FbMem` (cursor, scroll, fuentes y
+   salida de logs) y eliminar el patrón de escritura directa de
+   `kernel/src/init.rs`.

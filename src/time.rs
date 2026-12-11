@@ -1,4 +1,6 @@
-//! Time primitives and timer contracts.
+//! Time primitives, timer contracts and the wall-clock epoch.
+
+use core::sync::atomic::{AtomicI64, Ordering};
 
 /// A duration with nanosecond resolution.
 #[repr(C)]
@@ -63,6 +65,41 @@ pub trait Timer {
     fn cancel(&mut self);
 }
 
+/// Fallback wall-clock epoch: 2026-01-01T00:00:00Z.
+///
+/// Used until the boot code installs the time read from the CMOS RTC (and
+/// forever when the RTC is missing or invalid). The value keeps userspace
+/// timestamps plausible on hosts that cannot read civil time.
+pub const FALLBACK_REALTIME_EPOCH: i64 = 1_767_225_600;
+
+/// Unix seconds at boot, when the wall clock was last sampled.
+///
+/// The monotonic tick counter advances from there, so a realtime timestamp is
+/// always `epoch + uptime`. `CLOCK_MONOTONIC` never consults this value.
+static REALTIME_EPOCH: AtomicI64 = AtomicI64::new(FALLBACK_REALTIME_EPOCH);
+
+/// Install the wall-clock epoch read from the RTC at boot.
+///
+/// Values above `i64::MAX` saturate; the conversion never wraps into the past.
+pub fn set_realtime_epoch(unix_seconds: u64) {
+    let epoch = unix_seconds.min(i64::MAX as u64) as i64;
+    REALTIME_EPOCH.store(epoch, Ordering::Release);
+}
+
+/// Current wall-clock epoch in Unix seconds (civil time at boot).
+pub fn realtime_epoch() -> i64 {
+    REALTIME_EPOCH.load(Ordering::Acquire)
+}
+
+/// Add monotonic `seconds` to a wall-clock `epoch`, saturating at `i64::MAX`.
+///
+/// Realtime syscalls call this with the epoch and the uptime so an
+/// overflowing or corrupt clock never wraps to a negative timestamp.
+pub fn realtime_seconds(epoch: i64, monotonic_seconds: u64) -> i64 {
+    let monotonic = monotonic_seconds.min(i64::MAX as u64) as i64;
+    epoch.saturating_add(monotonic)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +119,15 @@ mod tests {
         let b = Instant::from_ticks(200);
         let d = b.saturating_duration_since(a, 1000);
         assert_eq!(d, Duration::from_nanos(100_000_000));
+    }
+
+    #[test]
+    fn realtime_add_saturates_at_i64_max() {
+        assert_eq!(realtime_seconds(1_000, 5), 1_005);
+        assert_eq!(realtime_seconds(0, 0), 0);
+        assert_eq!(realtime_seconds(i64::MAX - 1, 1), i64::MAX);
+        assert_eq!(realtime_seconds(i64::MAX, 1), i64::MAX);
+        assert_eq!(realtime_seconds(i64::MAX, u64::MAX), i64::MAX);
+        assert_eq!(realtime_seconds(0, u64::MAX), i64::MAX);
     }
 }

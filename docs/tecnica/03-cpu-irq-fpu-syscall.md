@@ -85,7 +85,10 @@ hasta `SIGCONT` o `SIGKILL`), `Zombie` y `Dead`; `is_runnable` solo acepta
 activar sus page tables; no es un loader. `console` define el trait `Console` y
 `NullConsole`, y `error` define `KernelError`, `KernelResult` y el mapeo a
 `errno` de Linux. Los tres son API estable para el resto del kernel y no
-dependen de hardware concreto.
+dependen de hardware concreto. La consola gráfica F4.0 no toca el framebuffer
+directamente: consume `fb::FbMem` (ver
+[02-paging-frames-dma.md](02-paging-frames-dma.md) §5), que es el único punto
+con `unsafe` de framebuffer.
 
 ## 9. arch/x86_64::exceptions
 
