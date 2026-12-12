@@ -28,7 +28,8 @@ Volver al [índice](../tecnica.md).
 - KASLR, higher-half, SMEP y SMAP siguen pendientes; hoy no se activan y no se
   deben anunciar como disponibles. `CpuFeatures::detect` todavía no lee CPUID.
 - `unsafe` auditado por release; Miri en tests de host donde aplique.
-- KMA-M0 no verifica firma y ejecuta el módulo en ring 0: la frontera de
+- KMA-M1 verifica firma Ed25519, keyring y revocación antes de mapear, pero
+  ejecuta el módulo en ring 0: la frontera de
   confianza es la firma Ed25519 de KMA-M1. M0 rechaza imports, dependencias y
   módulos con flags SMP/`NO_UNLOAD`, y libera siempre la ventana tras `exit`.
 - El framebuffer del firmware solo se toca a través de `fb::FbMem`. Su único

@@ -22,10 +22,10 @@
 //! allocator (the allocator already reserves the first MiB).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::apic::{IpiError, LocalApic};
-use super::{gdt, idt};
+use super::{gdt, idt, percpu, timer};
 
 mod trampoline;
 
@@ -38,6 +38,8 @@ const AP_STACK_SIZE: usize = 16 * 1024;
 
 /// Number of APs that reached [`ap_entry`].
 static PARKED_APS: AtomicUsize = AtomicUsize::new(0);
+/// Local APIC base used to bring APs online.
+static AP_APIC_BASE: AtomicU64 = AtomicU64::new(0);
 
 /// Per-AP stacks, indexed by the filtered MADT order.
 #[repr(C, align(16))]
@@ -89,10 +91,28 @@ pub fn parked_count() -> usize {
 pub extern "C" fn ap_entry() -> ! {
     gdt::load();
     idt::load();
+    let base = AP_APIC_BASE.load(Ordering::Acquire);
+    let mut online = false;
+    if base != 0 {
+        timer::enable_apic_msr();
+        let apic = LocalApic::new(base);
+        apic.enable();
+        online = percpu::register_ap(apic.id()).is_some();
+    }
     let _ = PARKED_APS.fetch_add(1, Ordering::Release);
+    if online {
+        super::interrupts::enable();
+        loop {
+            // SAFETY: `hlt` is privileged and interrupts are enabled; IPIs
+            // wake the AP and the IDT stub handles them.
+            unsafe {
+                core::arch::asm!("hlt", options(nomem, nostack, preserves_flags));
+            }
+        }
+    }
     loop {
-        // SAFETY: `cli`/`hlt` are privileged and run in ring 0. Interrupts are
-        // disabled, so the AP sleeps until INIT/NMI/SMI; it has no work.
+        // SAFETY: `cli`/`hlt` are privileged and run in ring 0. The AP has no
+        // work because the LAPIC could not be enabled.
         unsafe {
             core::arch::asm!("cli", "hlt", options(nomem, nostack, preserves_flags));
         }
@@ -108,6 +128,7 @@ pub fn start_ap(apic_base: u64, destination: u32, vector: u8) -> Result<(), IpiE
     if apic_base == 0 {
         return Err(IpiError::InvalidApicBase);
     }
+    AP_APIC_BASE.store(apic_base, Ordering::Release);
     if vector == 0 {
         return Err(IpiError::InvalidVector);
     }

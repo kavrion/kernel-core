@@ -131,7 +131,7 @@ pub fn wait_ticks(count: u64) {
     }
 }
 
-fn enable_apic_msr() {
+pub(crate) fn enable_apic_msr() {
     #[cfg(all(target_arch = "x86_64", not(test)))]
     {
         let low: u32;

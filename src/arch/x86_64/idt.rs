@@ -135,6 +135,16 @@ impl IdtTable {
         // int 0x80: user-callable syscall gate.
         table.entries[0x80] =
             IdtEntry::new(exceptions::stub_address(0x80), KERNEL_CODE_SELECTOR, 0, 3);
+        // MSI/MSI-X vectors share one FPU-aware stub.
+        for vector in super::msi::MSI_VECTOR_BASE..super::msi::MSI_VECTOR_END {
+            table.entries[vector as usize] =
+                IdtEntry::new(super::msi::stub_address(), KERNEL_CODE_SELECTOR, 0, 0);
+        }
+        // IPIs use the same stub; the in-service vector selects the handler.
+        for vector in [super::ipi::IPI_TLB_VECTOR, super::ipi::IPI_TEST_VECTOR] {
+            table.entries[vector as usize] =
+                IdtEntry::new(super::msi::stub_address(), KERNEL_CODE_SELECTOR, 0, 0);
+        }
         table
     }
 
