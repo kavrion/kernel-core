@@ -12,12 +12,48 @@ máquina.
 
 ## 2. arch/x86_64::apic y user
 
-`apic` modela el LAPIC por MMIO con los registros necesarios para el timer:
-`LocalApic::new(base)`, `enable`, `set_timer_periodic`, `eoi` y lectura del id.
-El timer usa esa base y el vector 32; el 8259 se enmascara en `timer::init`.
-`user::enter(entry, stack_top)` es la única entrada a ring 3 cuando todavía no
-hay `iretq` desde una syscall; exige page tables y selectores ya instalados.
-Ambos módulos son parte del TCB y no deben usarse desde servicios.
+`apic` modela el LAPIC por MMIO con los registros necesarios para el timer y
+las IPIs: `LocalApic::new(base)`, `enable`, `set_timer_periodic`, `eoi`, `id`,
+`esr`, `icr_low/high`, `send_init` y `send_startup`. El timer usa esa base y el
+vector 32; el 8259 se enmascara en `timer::init`. Las IPIs usan destino físico,
+esperan el bit de delivery-status con un presupuesto de `pause` y rechazan IDs
+fuera de 8 bits. `user::enter(entry, stack_top)` es la única entrada a ring 3
+cuando todavía no hay `iretq` desde una syscall; exige page tables y selectores
+ya instalados. Ambos módulos son parte del TCB y no deben usarse desde
+servicios.
+
+## 2.1 arch/x86_64::smp (parking de APs)
+
+Gate de F5/ADR-0021: el firmware arranca todas las CPUs, pero el kernel sigue
+siendo uniprocessor. Tras `ExitBootServices` las APs conservan tablas de
+firmware y pueden corromper memoria; `smp` las aparca antes de cualquier
+driver.
+
+- **Trampoline**: imagen de bytes de 4 KiB construida y probada en host, sin
+  `global_asm`. La primera etapa (16 bits, entrada `SIPI` en `vector << 12`)
+  calcula la base con `CS << 4`, carga una GDT privada y entra en 32 bits. La
+  segunda activa PAE, `EFER.LME|NXE`, carga el CR3 del BSP y enciende paging
+  con `CR0.PG|WP`. La tercera carga la pila propia y salta a `ap_entry`.
+- **GDT del trampoline**: `0x08` código 64, `0x10` datos, `0x18` código 32. Los
+  bits accessed están preactivados porque la página es RX y la CPU escribiría
+  el bit A al cargar los descriptores con `CR0.WP=1`.
+- **Páginas bajas**: solo regiones `Conventional` del mapa UEFI por debajo de
+  640 KiB; se prefiere `0x8000`. Cada AP recibe su página y su pila estática de
+  16 KiB. Tras escribir todas las páginas, el hueco huge de 2 MiB del address
+  space de las APs se divide a 4K y solo las páginas de trampoline quedan RX;
+  el resto sigue RW/NX.
+- **Address space**: se clona el root de arranque; el clon se conserva para
+  toda la vida del kernel, de modo que destruir el root de PID 1 en `exec` no
+  deja a una AP apuntando a tablas liberadas.
+- **Arranque**: `start_ap` envía `INIT` (10 ms con PIT canal 2), `SIPI`,
+  200 us, `SIPI` y 200 us; `wait_parked` espera el contador atómico con
+  timeout. `ap_entry` carga GDT/IDT compartidas, incrementa `PARKED_APS` y
+  entra en `cli; hlt`. No usa heap ni toma locks de servicios.
+- **Límites**: no se carga el TSS en las APs (un descriptor TSS busy no se
+  puede cargar dos veces), no hay timer/APIC per-CPU, no se despiertan, no hay
+  scheduling en APs ni IPIs de reschedule/TLB. Solo xAPIC (IDs <= 255); las
+  entradas x2APIC se registran pero se filtran. Un fallo de arranque se registra
+  como `kernel: ap timeout id=N` y no provoca pánico.
 
 ## 3. fpu
 

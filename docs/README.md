@@ -8,7 +8,7 @@ explica cada mecanismo, qué archivo lo contiene y qué test lo fija.
 
 La documentación se organiza en cuatro niveles: este portal (`README.md`), el
 índice técnico (`tecnica.md`), el detalle por dominio (`tecnica/01-...md` a
-`tecnica/04-...md`) y `estructura.md` (árbol, frontera de confianza y dónde
+`tecnica/04-...md`, `tecnica/05-kma-m0.md`) y `estructura.md` (árbol, frontera de confianza y dónde
 añadir código). Los tests de host viven en `src/` y en `src/user_space/tests.rs`;
 los smokes de hardware viven en `kernel-tests`.
 
@@ -16,19 +16,20 @@ los smokes de hardware viven en `kernel-tests`.
 |---|---|---|
 | Portal | `README.md` (este archivo) | Navegación, mapa por tareas y estado resumido. |
 | Índice | [`tecnica.md`](tecnica.md) | Tabla de dominios y criterio para elegir cada uno. |
-| Detalle | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md), [`02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md), [`03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md), [`04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Contratos, firmas, tablas de bits y límites por dominio. |
+| Detalle | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md), [`02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md), [`03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md), [`04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md), [`05-kma-m0.md`](tecnica/05-kma-m0.md) | Contratos, firmas, tablas de bits, límites y cargador KMA-M0. |
 | Estructura | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidades y límites de tamaño. |
 
 ## Cómo usar esta carpeta
 
 | Necesitas | Empieza por | Después |
 |---|---|---|
-| Entender la frontera de confianza | `../README.md` | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) |
+| Entender la frontera de confianza | [`01-proposito.md`](01-proposito.md) | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) |
 | Cambiar page tables o address spaces | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging/user_space | [`../src/paging.rs`](../src/paging.rs), [`../src/user_space.rs`](../src/user_space.rs) |
 | Tocar entrada de syscall, timer o excepciones | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §syscall/exceptions | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs) |
 | Añadir un módulo o mover código | `estructura.md` §4 | Checklist de `estructura.md` §4 |
 | Ver qué tests ejecutar | `estructura.md` §5 | Este documento, sección de tests |
 | Saber qué falta o qué es deuda | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Este documento, sección de límites |
+| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma.rs`](../src/kma.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma); `kma::tests`, `kma-smoke.py` |
 
 Regla de lectura: `docs/README.md` orienta; `tecnica.md` indexa; los documentos
 de `tecnica/` definen contratos; `estructura.md` explica el mapa físico y los
@@ -38,18 +39,34 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 
 | Documento | Qué contiene | Cuándo usarlo | A quién sirve | Secciones clave |
 |---|---|---|---|---|
-| [`../README.md`](../README.md) | Propósito, módulos, ABI de syscalls, estado y reglas del TCB. | Primera lectura o consulta rápida de responsabilidades. | Implementador, reviewer, integrador. | Módulos, Syscalls, Reglas, Estado |
+| [`../README.md`](../README.md) | Índice del repositorio | Enlaces a las páginas de `docs/` | Primera lectura | Enlaces |
 | [`tecnica.md`](tecnica.md) | Índice breve: tabla de dominios y regla de lectura. | Para elegir el documento de detalle correcto. | Implementador y reviewer. | Documentos, Regla de lectura |
 | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) | Propósito, frontera TCB/safe Rust y visión de módulos. | Antes de añadir responsabilidades o revisar el alcance. | Implementador y reviewer. | Frontera, Visión de módulos |
 | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem`, `paging`, `user_space`, `frame`, `dma` y `fb`; ownership de `SOFTWARE_SHARED` y ventana del framebuffer. | Para entender o cambiar MMU, address spaces, frames, DMA o el acceso al framebuffer. | Implementador y reviewer. | mem, paging, frame, dma, fb |
 | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entry de syscall. | Para tocar interrupciones, contexto, FPU o syscalls. | Implementador y reviewer. | fpu, exceptions, syscall |
 | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Orden de inicialización, seguridad, testing y próximos pasos. | Para arrancar el TCB, auditar W^X/`unsafe` o planificar deuda. | Implementador, reviewer e integrador. | Inicialización, Seguridad, Testing |
+| [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | Contrato del cargador KMA-M0, ventana W^X, relocaciones, fixture y smoke. | Para cargar/ejecutar el módulo demo o entender sus límites. | Implementador, reviewer e integrador. | Alcance, Contrato, Flujo, W^X, Fixture |
 | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidad por archivo, mapa de dependencias, TCB crítico, dónde añadir código/tests y límites. | Antes de crear o mover módulos, o para localizar código. | Implementador e integrador. | §1 Vista, §4 Dónde añadir, §5 Tests, §8 Notas |
 | [`../LICENSE`](../LICENSE) y [`../NOTICE`](../NOTICE) | Licencia dual GPL-3.0-or-later/comercial y atribución. | Distribución y cabeceras de archivos. | Integrador. | Texto legal |
 
 No hay `tests/`, `benches/`, `examples/` ni `scripts/` en el repo. La suite de
 host se ejecuta con `cargo test -p kernel-core`; los smokes que ejecutan
 hardware están fuera.
+
+## Páginas del README raíz
+
+El README raíz es un índice breve. El contenido que alojaba está en:
+
+| Página | Contenido |
+|---|---|
+| [`01-proposito.md`](01-proposito.md) | Propósito del TCB y deuda documentada. |
+| [`02-modulos.md`](02-modulos.md) | Tabla de módulos y responsabilidad de cada uno. |
+| [`03-syscalls-y-excepciones.md`](03-syscalls-y-excepciones.md) | ABI de syscall, `InterruptFrame`, excepciones, timer y hooks de salida. |
+| [`04-memoria-y-address-spaces.md`](04-memoria-y-address-spaces.md) | Clonado de address spaces, page cache compartida y reutilización del root para exec. |
+| [`05-framebuffer.md`](05-framebuffer.md) | `fb::FbMem` y acceso validado al framebuffer GOP. |
+| [`06-reglas.md`](06-reglas.md) | Reglas de `unsafe`, estado y dependencias. |
+| [`07-estado-y-build.md`](07-estado-y-build.md) | Estado por fases y comando de test. |
+| [`08-licencia-y-referencias.md`](08-licencia-y-referencias.md) | Documentación relacionada, licencia y workspace. |
 
 ## Mapa orientado a tareas
 
@@ -83,7 +100,8 @@ hardware están fuera.
 | x86_64 base | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs), `gdt.rs`, `tss.rs`, `idt.rs` | GDT/TSS/IDT, selectores, `RSP0`, IST1 y orden de init. | `GdtTable`, `IdtTable`, `Tss`, `set_rsp0`, `set_ist1`, `init`, constantes de selectores | 15 (mod 2, GDT 5, TSS 3, IDT 5) |
 | Excepciones | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs) | Stubs 0..=31, frame de 22 `u64`, dispatcher y hook de page fault. | `InterruptFrame`, `exception_name`, `has_error_code`, `set_page_fault_hook` | 4 |
 | Syscall entry | [`../src/arch/x86_64/syscall.rs`](../src/arch/x86_64/syscall.rs) | `syscall`/`iretq`, `int 0x80`, MSRs, área GS, pilas y helpers de frame. | `SyscallHandler`, `SyscallExitHook`, `SyscallFrame`, `init`, `set_handler`, `set_exit_hook`, `read_frame`, `write_frame`, `reset_frame_for_exec` | 16 |
-| Timer y APIC | [`../src/arch/x86_64/timer.rs`](../src/arch/x86_64/timer.rs), `apic.rs` | LAPIC periódico, vector 32, EOI, tick y `TimerHook`. | `init`, `ticks`, `wait_ticks`, `set_timer_hook`, `LocalApic` | 2 |
+| Timer y APIC | [`../src/arch/x86_64/timer.rs`](../src/arch/x86_64/timer.rs), `apic.rs` | LAPIC periódico, vector 32, EOI, tick, `TimerHook` e IPIs (ICR/ESR). | `init`, `ticks`, `wait_ticks`, `set_timer_hook`, `LocalApic` | 3 |
+| Parking SMP | [`../src/arch/x86_64/smp/mod.rs`](../src/arch/x86_64/smp/mod.rs), [`trampoline.rs`](../src/arch/x86_64/smp/trampoline.rs) | Trampoline real-mode/protected/long, páginas bajas, stacks y `INIT`-`SIPI`-`SIPI`; `ap_entry` carga GDT/IDT y halta. | `LowTrampolinePages`, `install`, `make_low_page_executable`, `start_ap`, `filter_ap_ids`, `wait_parked`, `parked_count`, `MAX_APS` | 13 |
 | Port I/O y ring 3 | [`../src/arch/x86_64/port.rs`](../src/arch/x86_64/port.rs), `user.rs` | `in`/`out` para legacy y entrada a ring 3. | `inb`/`inw`/`inl`, `outb`/`outw`/`outl`, `unsafe user::enter` | 2 |
 | Paging | [`../src/paging.rs`](../src/paging.rs) | Builder de 4 niveles, identidad/direct map, ventana baja, `SOFTWARE_SHARED` y traits de memoria. | `PageTableEntry` (`SOFTWARE_SHARED`, `is_shared`), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory` | 21 |
 | Address spaces | [`../src/user_space.rs`](../src/user_space.rs) | Región alta, clonado/limpieza/destrucción, ownership de `SOFTWARE_SHARED`, validación por PTE y mprotect/munmap. | `USER_HIGH_BASE`, `UserAccess`, `validate_user_range`, `clone_user_space`, `clear_user_space`, `destroy_user_space`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` | 19 |
@@ -99,10 +117,12 @@ hardware están fuera.
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración e instante. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer` | 3 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
+| KMA-M0 | [`../src/kma.rs`](../src/kma.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma_tests.rs`](../src/kma_tests.rs) | Cargador M0: ventana propia en el slot PML4 288, plan de secciones, relocaciones locales, W^X, `kma_module`, `init`/`exit` y liberación. | `KMA_IMAGE_BASE`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaRun`, `run` | 9 |
 
-Total: **139 tests de host**. La tabla resume responsabilidades; el detalle de
-firmas y contratos está en `tecnica/02-paging-frames-dma.md` y
-`tecnica/03-cpu-irq-fpu-syscall.md` (índice en `tecnica.md`).
+Total: **163 tests de host**. La tabla resume responsabilidades; el detalle de
+firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
+`tecnica/03-cpu-irq-fpu-syscall.md` y `tecnica/05-kma-m0.md` (índice en
+`tecnica.md`).
 
 ## Superficie pública y contratos estables
 
@@ -178,7 +198,7 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (139) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción y syscall entry. | `cargo test -p kernel-core --offline` |
+| Host (163) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 
@@ -214,8 +234,10 @@ de PTY.
 
 ## Límites, deuda y próximos pasos
 
-- Sin SMP ni per-CPU: el área GS de syscall, el APIC y el estado de timer son
-  globales de una CPU. Faltan APs, IPIs y TLB shootdown.
+- Las APs se aparcan tras `ExitBootServices` con `INIT`-`SIPI`-`SIPI` y
+  `cli; hlt`; el planificador sigue siendo uniprocessor. El área GS de syscall,
+  el APIC y el estado de timer son globales de una CPU. Faltan per-CPU,
+  scheduling en APs, IPIs de reschedule y TLB shootdown.
 - Sin higher-half/KASLR ni SMEP/SMAP. `CpuFeatures::detect` sigue siendo un
   placeholder que no lee CPUID.
 - Sin XSAVE/AVX: `OSXSAVE` se limpia y una instrucción AVX provoca `#UD`.
@@ -253,7 +275,7 @@ de PTY.
 
 Dentro del workspace, por nombre:
 
-- `kernel/README.md`: composición, scheduler, syscalls y política que consume
+- `kernel/docs/` (portal en `kernel/docs/README.md`): composición, scheduler, syscalls y política que consume
   este TCB.
 - `kernel-fs/docs/README.md`, `kernel-net/docs/README.md` y
   `kernel-drivers/docs/README.md`: servicios que usan `mem`, `sync`, `time` y
@@ -270,7 +292,7 @@ Dentro del workspace, por nombre:
 Reglas de dependencia:
 
 ```text
-kernel-core -> kernel-abi, kernel-boot
+kernel-core -> kernel-abi, kernel-boot, kma (repos/kernel-libs/kma)
 kernel, kernel-fs, kernel-net, kernel-drivers
     -> kernel-core
 kernel-core -X-> kernel, kernel-fs, kernel-net, kernel-drivers, kernel-gfx
