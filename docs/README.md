@@ -23,13 +23,13 @@ los smokes de hardware viven en `kernel-tests`.
 
 | Necesitas | Empieza por | Después |
 |---|---|---|
-| Entender la frontera de confianza | `../README.md` | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) |
+| Entender la frontera de confianza | [`01-proposito.md`](01-proposito.md) | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) |
 | Cambiar page tables o address spaces | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging/user_space | [`../src/paging.rs`](../src/paging.rs), [`../src/user_space.rs`](../src/user_space.rs) |
 | Tocar entrada de syscall, timer o excepciones | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §syscall/exceptions | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs) |
 | Añadir un módulo o mover código | `estructura.md` §4 | Checklist de `estructura.md` §4 |
 | Ver qué tests ejecutar | `estructura.md` §5 | Este documento, sección de tests |
 | Saber qué falta o qué es deuda | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Este documento, sección de límites |
-| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma.rs`](../src/kma.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma) | `kma::tests`, `kma-smoke.py` |
+| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma.rs`](../src/kma.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma); `kma::tests`, `kma-smoke.py` |
 
 Regla de lectura: `docs/README.md` orienta; `tecnica.md` indexa; los documentos
 de `tecnica/` definen contratos; `estructura.md` explica el mapa físico y los
@@ -39,7 +39,7 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 
 | Documento | Qué contiene | Cuándo usarlo | A quién sirve | Secciones clave |
 |---|---|---|---|---|
-| [`../README.md`](../README.md) | Propósito, módulos, ABI de syscalls, estado y reglas del TCB. | Primera lectura o consulta rápida de responsabilidades. | Implementador, reviewer, integrador. | Módulos, Syscalls, Reglas, Estado |
+| [`../README.md`](../README.md) | Índice del repositorio | Enlaces a las páginas de `docs/` | Primera lectura | Enlaces |
 | [`tecnica.md`](tecnica.md) | Índice breve: tabla de dominios y regla de lectura. | Para elegir el documento de detalle correcto. | Implementador y reviewer. | Documentos, Regla de lectura |
 | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) | Propósito, frontera TCB/safe Rust y visión de módulos. | Antes de añadir responsabilidades o revisar el alcance. | Implementador y reviewer. | Frontera, Visión de módulos |
 | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem`, `paging`, `user_space`, `frame`, `dma` y `fb`; ownership de `SOFTWARE_SHARED` y ventana del framebuffer. | Para entender o cambiar MMU, address spaces, frames, DMA o el acceso al framebuffer. | Implementador y reviewer. | mem, paging, frame, dma, fb |
@@ -52,6 +52,21 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 No hay `tests/`, `benches/`, `examples/` ni `scripts/` en el repo. La suite de
 host se ejecuta con `cargo test -p kernel-core`; los smokes que ejecutan
 hardware están fuera.
+
+## Páginas del README raíz
+
+El README raíz es un índice breve. El contenido que alojaba está en:
+
+| Página | Contenido |
+|---|---|
+| [`01-proposito.md`](01-proposito.md) | Propósito del TCB y deuda documentada. |
+| [`02-modulos.md`](02-modulos.md) | Tabla de módulos y responsabilidad de cada uno. |
+| [`03-syscalls-y-excepciones.md`](03-syscalls-y-excepciones.md) | ABI de syscall, `InterruptFrame`, excepciones, timer y hooks de salida. |
+| [`04-memoria-y-address-spaces.md`](04-memoria-y-address-spaces.md) | Clonado de address spaces, page cache compartida y reutilización del root para exec. |
+| [`05-framebuffer.md`](05-framebuffer.md) | `fb::FbMem` y acceso validado al framebuffer GOP. |
+| [`06-reglas.md`](06-reglas.md) | Reglas de `unsafe`, estado y dependencias. |
+| [`07-estado-y-build.md`](07-estado-y-build.md) | Estado por fases y comando de test. |
+| [`08-licencia-y-referencias.md`](08-licencia-y-referencias.md) | Documentación relacionada, licencia y workspace. |
 
 ## Mapa orientado a tareas
 
@@ -260,7 +275,7 @@ de PTY.
 
 Dentro del workspace, por nombre:
 
-- `kernel/README.md`: composición, scheduler, syscalls y política que consume
+- `kernel/docs/` (portal en `kernel/docs/README.md`): composición, scheduler, syscalls y política que consume
   este TCB.
 - `kernel-fs/docs/README.md`, `kernel-net/docs/README.md` y
   `kernel-drivers/docs/README.md`: servicios que usan `mem`, `sync`, `time` y

@@ -19,7 +19,7 @@ smokes de guest en `kernel-tests`.
 kernel-core/
 ├── Cargo.toml              # crate y dependencias (kernel-abi, kernel-boot, kma)
 ├── rust-toolchain.toml     # Rust 1.100.0 y targets
-├── README.md               # propósito, módulos, estado y uso
+├── README.md               # índice de documentación
 ├── LICENSE / NOTICE        # Doble licencia GPL-3.0-or-later/comercial y atribución
 ├── docs/
 │   ├── README.md           # portal de documentación
