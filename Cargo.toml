@@ -13,3 +13,4 @@ host-test = []
 [dependencies]
 kernel-abi = { path = "../kernel-abi" }
 kernel-boot = { path = "../kernel-boot" }
+kma = { path = "../kernel-libs/kma" }

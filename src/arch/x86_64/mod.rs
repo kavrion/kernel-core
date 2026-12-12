@@ -10,6 +10,7 @@ pub mod exceptions;
 pub mod gdt;
 pub mod idt;
 pub mod port;
+pub mod smp;
 pub mod syscall;
 pub mod timer;
 pub mod tss;

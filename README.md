@@ -24,6 +24,7 @@ algunos wrappers de init/userland como deuda documentada con `// SAFETY:`.
 | `task` | `Task`, `Context`, `TaskState` (incluye `Stopped`), `Scheduler` trait |
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
 | `console` | trait `Console` y consola nula |
+| `kma` | cargador KMA-M0: ventana propia en el slot PML4 288, W^X, `init`/`exit` y liberación; `kma_image` planifica secciones, aplica relocaciones locales y valida `kma_module` |
 | `error` | `KernelError` y mapeo a `errno` |
 | `pe` | parser mínimo de cabeceras y secciones PE/COFF para mapear la imagen UEFI con W^X |
 
@@ -188,7 +189,8 @@ consumir esta API y no volver a convertir `base` en puntero. En host,
 - `unsafe` solo aquí, con `// SAFETY:` y API segura alrededor.
 - Sin `static mut`; estado per-CPU o con locks.
 - Sin `unwrap`/`expect` en rutas de kernel.
-- No depende de servicios (`fs`, `net`, `drivers`); solo de `kernel-abi`/`kernel-boot`.
+- No depende de servicios (`fs`, `net`, `drivers`); solo de `kernel-abi`/`kernel-boot`
+  y de la librería pura del workspace `repos/kernel-libs/kma`.
 - El framebuffer solo se accede con `fb::FbMem`; ningún otro crate debe
   reconstruir un puntero desde `FramebufferInfo::base`.
 - Los tests de host compilan el crate con `std` pero sin ejecutar instrucciones
@@ -211,7 +213,8 @@ este crate aporta los mecanismos de MMU y el vocabulario de estado.
 
 La liberación de address spaces y de frames clonados ya existe
 (`destroy_user_space`); faltan la liberación genérica de frames de DMA/page
-cache, higher-half, SMP y per-CPU, XSAVE/AVX, IOAPIC/MSI y la división de
+cache, higher-half, scheduling SMP y per-CPU (las APs ya se aparcan),
+XSAVE/AVX, IOAPIC/MSI y la división de
 `paging.rs`/`syscall.rs` según los límites de tamaño. El acceso de bajo nivel
 al framebuffer para la futura consola F4.0 queda encapsulado en
 `fb::FbMem`; falta construir la consola y migrar el patrón de arranque. F4.1
@@ -220,8 +223,14 @@ rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
 `MmioMapper`, que `kernel` debe implementar con `PageTableBuilder`; no hay unmap
 automático, IOMMU ni cambios de caché posteriores al mapeo.
 
-Tests de host: **139 en este crate** (8 de `mmio`). Los smokes de QEMU/OVMF viven en
-`kernel-tests`.
+KMA-M0 está implementado en `src/kma.rs`: el kernel embebe
+`repos/kernel-libs/kma/fixtures/demo.kmod`, lo mapea en una ventana propia, aplica sus
+tres relocaciones locales, ejecuta `init`/`exit` con W^X y libera tablas y
+frames. No hay firmas (KMA-M1), imports ni descarga en caliente. El contrato y
+los límites están en [`docs/tecnica/05-kma-m0.md`](docs/tecnica/05-kma-m0.md).
+
+Tests de host: **163 en este crate** (13 de `smp`, 8 de `mmio`, 9 de `kma`). Los
+smokes de QEMU/OVMF viven en `kernel-tests`.
 
 ## Build
 

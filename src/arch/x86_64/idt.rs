@@ -7,6 +7,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::size_of;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::exceptions::{self, DOUBLE_FAULT_VECTOR, EXCEPTION_COUNT};
 #[cfg(all(target_arch = "x86_64", not(test)))]
@@ -162,6 +163,7 @@ unsafe impl Sync for IdtStorage {}
 
 static IDT: IdtStorage = IdtStorage(UnsafeCell::new(IdtTable::EMPTY));
 static IDT_LOCK: SpinLock<()> = SpinLock::new(());
+static IDT_READY: AtomicBool = AtomicBool::new(false);
 
 /// Build and install the IDT for the boot processor.
 pub fn init() {
@@ -173,6 +175,27 @@ pub fn init() {
         IDT.0.get().write(table);
         load_from(IDT.0.get());
     }
+    IDT_READY.store(true, Ordering::Release);
+}
+
+/// Load the installed IDT on the current CPU.
+///
+/// The boot table is shared with every AP: it is immutable after [`init`] and
+/// `lidt` only reads it. Does nothing before [`init`], so an AP that starts
+/// unexpectedly early keeps its previous IDTR instead of loading an empty
+/// table.
+pub fn load() {
+    if !IDT_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = IDT_LOCK.lock();
+    // SAFETY: initialization completed and the table has static lifetime.
+    load_from(IDT.0.get());
+}
+
+/// Whether [`init`] has installed the table.
+pub fn is_initialized() -> bool {
+    IDT_READY.load(Ordering::Acquire)
 }
 
 /// Copy of an installed IDT entry, mostly for introspection and tests.
@@ -266,8 +289,19 @@ mod tests {
         let double_fault = table
             .entry(DOUBLE_FAULT_VECTOR as usize)
             .expect("double fault");
-        assert_eq!(double_fault.ist(), DOUBLE_FAULT_IST);
+        assert_eq!(double_fault.ist(), 1);
         let page_fault = table.entry(14).expect("page fault");
         assert_eq!(page_fault.ist(), 0);
+    }
+
+    #[test]
+    fn load_after_init_is_safe_to_repeat() {
+        init();
+        assert!(is_initialized());
+        // Host builds replace `lidt` with a no-op; the call must still be safe
+        // to repeat for every AP.
+        load();
+        load();
+        assert!(entry(0).is_some_and(IdtEntry::is_present));
     }
 }

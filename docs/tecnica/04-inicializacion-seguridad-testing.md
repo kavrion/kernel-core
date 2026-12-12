@@ -15,6 +15,9 @@ Volver al [índice](../tecnica.md).
 5. `mem`: allocator físico y direct map.
 6. `irq`: controlador de interrupciones.
 7. `task`: scheduler (en kernel).
+8. `kma::run`: tras CR3 y parking de APs, carga el fixture KMA-M0, aplica
+   relocaciones locales, ejecuta `init`/`exit` con W^X y libera la ventana.
+   Un fallo se registra y no bloquea el arranque.
 
 ## 2. Seguridad
 
@@ -25,6 +28,9 @@ Volver al [índice](../tecnica.md).
 - KASLR, higher-half, SMEP y SMAP siguen pendientes; hoy no se activan y no se
   deben anunciar como disponibles. `CpuFeatures::detect` todavía no lee CPUID.
 - `unsafe` auditado por release; Miri en tests de host donde aplique.
+- KMA-M0 no verifica firma y ejecuta el módulo en ring 0: la frontera de
+  confianza es la firma Ed25519 de KMA-M1. M0 rechaza imports, dependencias y
+  módulos con flags SMP/`NO_UNLOAD`, y libera siempre la ventana tras `exit`.
 - El framebuffer del firmware solo se toca a través de `fb::FbMem`. Su único
   `unsafe` es `core::slice::from_raw_parts_mut`; `kernel` y `kernel-gfx` no
   deben reconstruir un puntero desde `FramebufferInfo::base`.
@@ -37,14 +43,14 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **139 tests de host en este crate**: tipos, flags, page tables con mocks,
+- **163 tests de host en este crate**: tipos, flags, page tables con mocks,
   frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, frame
-  de interrupción, syscall entry, address spaces y ownership de páginas
-  compartidas sin ejecutar instrucciones privilegiadas. `user_space` aporta 19,
-  `paging` 21, `syscall` 16, `fb` 12 y `mmio` 8.
+  de interrupción, syscall entry, address spaces, ownership de páginas
+  compartidas y cargador KMA-M0 sin ejecutar instrucciones privilegiadas.
+  `user_space` aporta 19, `paging` 21, `syscall` 16, `fb` 12, `mmio` 8 y `kma` 9.
 - Smokes de guest en QEMU/OVMF (`kernel-tests`) para `hlt`/`cli`/CR3, timer,
   preempción, FPU, señales, `mmap` file-backed con pins compartidos, job
-  control y PTY. Este repo no ejecuta QEMU.
+  control, PTY y KMA-M0 (`kma-smoke.py`). Este repo no ejecuta QEMU.
 - Fuzzing de page tables y `FrameAllocator` y KASAN-like/fault injection siguen
   pendientes.
 
@@ -58,6 +64,8 @@ Volver al [índice](../tecnica.md).
 3. Higher-half, KASLR, SMEP/SMAP y detección real de CPUID.
 4. Per-CPU y SMP: sustituir el estado global de syscall/APIC por área por CPU,
    añadir IPIs y TLB shootdown.
+5. KMA-M1: verificador Ed25519, keyring, imports versionados y descarga en
+   caliente con refcount/quiescencia.
 5. IOAPIC/MSI, calibración del tick y prioridades de preempción.
 6. XSAVE/AVX cuando el soporte de FPU por tarea se amplíe.
 7. Invalidación/unmap atómico de pins para que tmpfs pueda compartir páginas;

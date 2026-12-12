@@ -22,6 +22,8 @@ pub mod fb;
 pub mod fpu;
 pub mod frame;
 pub mod irq;
+pub mod kma;
+mod kma_image;
 pub mod mem;
 pub mod mmio;
 pub mod paging;
