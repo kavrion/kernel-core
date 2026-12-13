@@ -128,7 +128,26 @@ impl DmaBuffer {
     }
 
     /// Read a little-endian 16-bit word at `offset`.
+    ///
+    /// An aligned word is fetched with one volatile 16-bit load so a device
+    /// writing it cannot tear the read into a mix of the old and new values.
+    /// The virtio used-ring index is polled this way: two byte loads could
+    /// observe the old low byte with the new high byte and desynchronize the
+    /// driver from the device. Unaligned offsets fall back to two byte loads.
     pub fn read_u16(&self, offset: usize) -> Option<u16> {
+        let end = offset.checked_add(2)?;
+        if end > self.len {
+            return None;
+        }
+        if (self.base() as usize + offset).is_multiple_of(core::mem::align_of::<u16>()) {
+            fence(Ordering::SeqCst);
+            // SAFETY: the bounds check above keeps the two-byte range inside
+            // the buffer, the address is aligned for `u16`, and the identity
+            // map backs the buffer with valid RAM.
+            let value = unsafe { core::ptr::read_volatile(self.base().add(offset).cast::<u16>()) };
+            fence(Ordering::SeqCst);
+            return Some(u16::from_le(value));
+        }
         let mut bytes = [0u8; 2];
         self.read_bytes(offset, &mut bytes)?;
         Some(u16::from_le_bytes(bytes))
