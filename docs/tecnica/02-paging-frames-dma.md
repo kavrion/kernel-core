@@ -346,3 +346,13 @@ Glue pendiente en `kernel`:
    `ModernVirtioPci::probe`; después `reset`, `ACK|DRIVER`,
    `negotiate_features(VERSION_1, true)`, `setup_queue`, `DRIVER_OK` y polling
    de ISR/used. Sin MSI-X ni IOMMU.
+
+
+## Coherencia de palabras en anillos DMA
+
+Los índices que el dispositivo actualiza con un store de su ancho deben leerse
+con una única carga alineada, no byte a byte: un tear entre dos bytes puede
+desincronizar el driver. `DmaBuffer::read_u16` usa una carga `volatile` de 16
+bits con fences `SeqCst` cuando la dirección está alineada y conserva el camino
+byte a byte solo para offsets impares. El bug de `used.idx` de virtio-blk que
+producía EIO intermitente bajo carga se corrigió con esta regla.

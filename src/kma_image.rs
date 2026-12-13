@@ -1,8 +1,8 @@
-//! KMA-M0 image planning, relocation and descriptor validation.
+//! KMA image planning, relocation and descriptor validation.
 //!
 //! This module is the pure, host-testable half of the loader: it plans page
-//! placement, copies sections, applies the local relocations and validates the
-//! `kma_module` descriptor. `crate::kma` owns the page tables, W^X and the
+//! placement, copies sections, applies local relocations and binds undefined
+//! symbols to kernel exports. `crate::kma` owns the page tables, W^X and the
 //! actual call.
 
 use alloc::vec::Vec;
@@ -10,8 +10,8 @@ use core::mem::{offset_of, size_of};
 
 use ::kma::{
     KMA_ABI_MAJOR, KMA_ABI_MINOR, KMA_BSS_SECTION, KMA_DATA_SECTION, KMA_META_SECTION,
-    KMA_RODATA_SECTION, KMA_TEXT_SECTION, KmaError, Limits, Module, RelocKind, SectionPlacement,
-    SymbolBinding, SymbolKind, SymbolSection, SymbolVisibility,
+    KMA_RODATA_SECTION, KMA_TEXT_SECTION, KmaError, KmaExport, Limits, Module, RelocKind,
+    SectionPlacement, SymbolBinding, SymbolKind, SymbolSection, SymbolVisibility,
 };
 
 use crate::kma::{
@@ -184,10 +184,17 @@ pub(crate) fn apply_relocations(
     image: &mut [u8],
     module: &Module<'_>,
     plan: &ImagePlan,
+    exports: &[KmaExport],
 ) -> Result<usize, KmaLoadError> {
+    let imports = module
+        .bind_imports(exports)
+        .map_err(KmaLoadError::Imports)?;
+    module
+        .check_imports_versioned(&imports, exports)
+        .map_err(KmaLoadError::Imports)?;
     let placements = plan.placements();
     module
-        .resolve(&[], &placements)
+        .resolve(&imports, &placements)
         .map_err(KmaLoadError::Relocation)?;
 
     for relocation in module.relocations() {
@@ -206,7 +213,13 @@ pub(crate) fn apply_relocations(
             .get(relocation.symbol)
             .ok_or(KmaLoadError::BadModule("relocation symbol"))?;
         let symbol_address = match symbol.section {
-            SymbolSection::Undefined => return Err(KmaLoadError::Unsupported("imports")),
+            SymbolSection::Undefined => imports
+                .iter()
+                .find(|import| import.name == symbol.name)
+                .map(|import| import.addr)
+                .ok_or(KmaLoadError::Imports(KmaError::MissingSymbol(
+                    relocation.symbol,
+                )))?,
             SymbolSection::Absolute => symbol.value,
             SymbolSection::Section(index) => plan
                 .placement(index)

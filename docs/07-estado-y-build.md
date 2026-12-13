@@ -20,9 +20,10 @@ este crate aporta los mecanismos de MMU y el vocabulario de estado.
 
 La liberación de address spaces y de frames clonados ya existe
 (`destroy_user_space`); faltan la liberación genérica de frames de DMA/page
-cache, higher-half, scheduling SMP y per-CPU (las APs ya se aparcan),
-XSAVE/AVX, IOAPIC/MSI y la división de
-`paging.rs`/`syscall.rs` según los límites de tamaño. El acceso de bajo nivel
+cache, higher-half y scheduling SMP por CPU; las APs ya pasan a un idle con
+interrupciones, `percpu` registra APIC/estado y `ipi` implementa IPIs fijas,
+TLB shootdown con ack y self-tests. Falta runqueue por CPU, XSAVE/AVX,
+IOAPIC/interrupt remapping y la división de `paging.rs`/`syscall.rs`. El acceso de bajo nivel
 al framebuffer para la futura consola F4.0 queda encapsulado en
 `fb::FbMem`; falta construir la consola y migrar el patrón de arranque. F4.1
 incorpora `mmio::MmioRegion` para registros de dispositivo: valida y reclama el
@@ -30,14 +31,20 @@ rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
 `MmioMapper`, que `kernel` debe implementar con `PageTableBuilder`; no hay unmap
 automático, IOMMU ni cambios de caché posteriores al mapeo.
 
-KMA-M0 está implementado en `src/kma.rs`: el kernel embebe
-`repos/kernel-libs/kma/fixtures/demo.kmod`, lo mapea en una ventana propia, aplica sus
-tres relocaciones locales, ejecuta `init`/`exit` con W^X y libera tablas y
-frames. No hay firmas (KMA-M1), imports ni descarga en caliente. El contrato y
-los límites están en [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md).
+KMA: además de M0 en `src/kma.rs` (ventana propia, relocaciones, W^X,
+`init`/`exit` y liberación), M1 verifica firmas Ed25519 con `KmaKeyring`
+(`DEFAULT_KEYRING` con la clave de desarrollo), revocación por
+`(key_id, build_id)` y digest canónico de `kma`; un fixture manipulado se
+rechaza con `BadSignature`. M2 añade exports del kernel (`kma_add`,
+`kma_kernel_magic`), imports versionados por FNV-1a, `KmaRegistry` con
+dependencias/orden/ciclos, refcount y quiescencia. El contrato está en [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md).
 
-Tests de host: **163 en este crate** (13 de `smp`, 8 de `mmio`, 9 de `kma`). Los
-smokes de QEMU/OVMF viven en `kernel-tests`.
+MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
+con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
+`0xF0`/`0xF1` comparten stub y despacho.
+
+Tests de host: **185 en este crate** (13 de `smp`, 8 de `mmio`, KMA-M1/M2,
+`percpu`/IPI y MSI). Los smokes de QEMU/OVMF viven en `kernel-tests`.
 
 ## Build
 

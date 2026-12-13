@@ -117,7 +117,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración e instante. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer` | 3 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
-| KMA-M0 | [`../src/kma.rs`](../src/kma.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma_tests.rs`](../src/kma_tests.rs) | Cargador M0: ventana propia en el slot PML4 288, plan de secciones, relocaciones locales, W^X, `kma_module`, `init`/`exit` y liberación. | `KMA_IMAGE_BASE`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaRun`, `run` | 9 |
+| KMA-M1 | [`../src/kma.rs`](../src/kma.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma_tests.rs`](../src/kma_tests.rs) | Cargador M0 + firma Ed25519/keyring/revocación: ventana propia en el slot PML4 288, plan de secciones, relocaciones locales, W^X, `kma_module`, `init`/`exit` y liberación. | `KMA_IMAGE_BASE`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaRun`, `KmaKeyring`, `run`, `run_with_keyring` | 13 |
 
 Total: **163 tests de host**. La tabla resume responsabilidades; el detalle de
 firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
@@ -198,7 +198,7 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (163) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
+| Host (185) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 

@@ -390,23 +390,7 @@ pub fn user_page_present<M: PageTableMemory>(memory: &M, root: Frame, page: u64)
 pub fn flush_tlb_range(start: u64, end: u64) {
     #[cfg(all(target_arch = "x86_64", not(test)))]
     {
-        let mut page = start & !PAGE_MASK;
-        while page < end {
-            // SAFETY: invlpg only invalidates the TLB entry for the given
-            // virtual address; it does not access memory or change any other
-            // architectural state.
-            unsafe {
-                core::arch::asm!(
-                    "invlpg [{}]",
-                    in(reg) page,
-                    options(nostack, preserves_flags)
-                );
-            }
-            match page.checked_add(PAGE_BYTES) {
-                Some(next) => page = next,
-                None => break,
-            }
-        }
+        crate::arch::x86_64::ipi::shootdown_range(start, end);
     }
     #[cfg(not(all(target_arch = "x86_64", not(test))))]
     {

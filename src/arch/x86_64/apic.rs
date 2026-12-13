@@ -9,6 +9,7 @@ pub const REG_EOI: u32 = 0xb0;
 pub const REG_SVR: u32 = 0xf0;
 pub const REG_TPR: u32 = 0x80;
 pub const REG_ESR: u32 = 0x280;
+const REG_ISR_BASE: u32 = 0x100;
 pub const REG_ICR_LOW: u32 = 0x300;
 pub const REG_ICR_HIGH: u32 = 0x310;
 pub const REG_LVT_TIMER: u32 = 0x320;
@@ -37,6 +38,8 @@ pub const ICR_LEVEL_TRIGGER: u32 = 1 << 15;
 pub const ICR_DELIVERY_STATUS: u32 = 1 << 12;
 /// Physical destination field shift in the high ICR word.
 pub const ICR_DESTINATION_SHIFT: u32 = 24;
+const ICR_SHORTHAND_SHIFT: u32 = 18;
+const ICR_SHORTHAND_ALL_EXCLUDING_SELF: u32 = 0b11 << ICR_SHORTHAND_SHIFT;
 
 /// Largest destination accepted by the xAPIC ICR (8-bit APIC ID).
 pub const MAX_XAPIC_ID: u32 = u8::MAX as u32;
@@ -143,6 +146,18 @@ impl LocalApic {
         self.read(REG_ESR)
     }
 
+    /// Highest vector currently in service, if any.
+    pub fn in_service_vector(&self) -> Option<u8> {
+        for index in (0..8u32).rev() {
+            let value = self.read(REG_ISR_BASE + index * 0x10);
+            if value != 0 {
+                let bit = 31 - value.leading_zeros();
+                return Some((index * 32 + bit) as u8);
+            }
+        }
+        None
+    }
+
     /// Read the low ICR word.
     pub fn icr_low(&self) -> u32 {
         self.read(REG_ICR_LOW)
@@ -195,6 +210,30 @@ impl LocalApic {
     /// Send a start-up IPI (SIPI) to `destination`, entering at `vector << 12`.
     pub fn send_startup(&self, destination: u32, vector: u8) -> Result<(), IpiError> {
         self.send_ipi(destination, startup_ipi_low(vector))
+    }
+
+    /// Send a fixed-delivery IPI to one destination.
+    pub fn send_fixed(&self, destination: u32, vector: u8) -> Result<(), IpiError> {
+        self.send_ipi(destination, u32::from(vector))
+    }
+
+    /// Send a fixed-delivery IPI to every CPU except the sender.
+    pub fn send_fixed_all_excluding_self(&self, vector: u8) -> Result<(), IpiError> {
+        if vector < 32 {
+            return Err(IpiError::InvalidVector);
+        }
+        if !self.wait_icr_idle(ICR_IDLE_SPINS) {
+            return Err(IpiError::DeliveryTimeout);
+        }
+        self.write(REG_ICR_HIGH, 0);
+        self.write(
+            REG_ICR_LOW,
+            ICR_SHORTHAND_ALL_EXCLUDING_SELF | u32::from(vector),
+        );
+        if !self.wait_icr_idle(ICR_IDLE_SPINS) {
+            return Err(IpiError::DeliveryTimeout);
+        }
+        Ok(())
     }
 }
 
