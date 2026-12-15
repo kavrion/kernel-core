@@ -31,12 +31,23 @@ use crate::error::{KernelError, KernelResult};
 use crate::mem::{Frame, PAGE_SIZE, PageFlags};
 use crate::paging::{FrameMemory, FrameSource, PageTableEntry, PageTableMemory};
 
-/// Base of the per-process high user region (64 GiB).
+/// Base of the per-process high user region (64 GiB, 1 GiB aligned).
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-/// Size of the high user region (256 MiB).
-pub const USER_HIGH_SIZE: u64 = 256 * 1024 * 1024;
-/// End of the high user region (exclusive): 64 GiB + 256 MiB.
+/// Size of the high user region (1 GiB, one full PDPT slot).
+///
+/// Mesa llvmpipe maps large shared objects (`libLLVM` ~165 MiB and
+/// `libgallium` ~55 MiB) plus their dependencies and guard gaps; the previous
+/// 256 MiB window left only ~208 MiB of anonymous `mmap` space. Staying within
+/// one PDPT slot keeps the region owned by `PDPT[64]` without crossing into
+/// another slot; page tables are still allocated on demand (at most 512 PD
+/// entries / 512 PT pages when the whole GiB is touched).
+pub const USER_HIGH_SIZE: u64 = 1024 * 1024 * 1024;
+/// End of the high user region (exclusive): 64 GiB + 1 GiB.
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
+
+const _: () = assert!(USER_HIGH_BASE.is_multiple_of(1 << 30));
+const _: () = assert!(USER_HIGH_SIZE <= (1 << 30));
+const _: () = assert!(USER_HIGH_LIMIT - USER_HIGH_BASE == USER_HIGH_SIZE);
 
 /// Kind of access validated against a user range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

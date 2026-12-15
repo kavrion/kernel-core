@@ -12,8 +12,9 @@ la frontera de confianza.
 `x86_64-unknown-none` y para host en tests. El `unsafe` estructural del kernel
 vive aquí, con `// SAFETY:` y una API segura alrededor; `kernel` mantiene
 excepciones documentadas en init/userland. No depende de servicios. No
-hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/` y los
-smokes de guest en `kernel-tests`.
+hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/`
+(incluidos `src/kma/tests/` y `src/user_space/tests.rs`) y los smokes de guest
+en `kernel-tests`.
 
 ```text
 kernel-core/
@@ -29,7 +30,8 @@ kernel-core/
 │   │   ├── 02-paging-frames-dma.md
 │   │   ├── 03-cpu-irq-fpu-syscall.md
 │   │   ├── 04-inicializacion-seguridad-testing.md
-│   │   └── 05-kma-m0.md
+│   │   ├── 05-kma-m0.md
+│   │   └── 06-kma-m3.md
 │   └── estructura.md       # este documento
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
@@ -67,9 +69,17 @@ kernel-core/
     ├── task.rs             # Task, Context, TaskState y Scheduler
     ├── time.rs             # Duration, Instant, ClockSource y Timer
     ├── console.rs          # trait Console y NullConsole
-    ├── kma.rs              # KMA-M0: ventana, page tables, W^X, init/exit y unload
-    ├── kma_image.rs        # KMA-M0: plan de secciones, copia, relocaciones y descriptor
-    ├── kma_tests.rs        # tests host del cargador KMA-M0
+    ├── kma/
+    │   ├── mod.rs          # KMA: constantes, contexto, descriptor y re-exports
+    │   ├── error.rs        # KmaLoadError/KmaManagerError y reports
+    │   ├── exports.rs      # keyring, exports congelados y DefaultExports
+    │   ├── quotas.rs       # KmaQuotas y KmaQuotaError
+    │   ├── registry.rs     # KmaRegistry: dependencias, refs, generaciones y cuotas
+    │   ├── stats.rs        # KmaStats, KmaEvent, KmaEventLog y logs
+    │   ├── loader.rs       # slots KMA, W^X, teardown de page tables y run one-shot
+    │   ├── manager.rs      # KmaManager: ciclo de vida persistente M3
+    │   └── tests/          # tests host de loader, registry, manager, cuotas, telemetría y fuzz
+    ├── kma_image.rs        # KMA: plan de secciones, copia, relocaciones y descriptor
     ├── error.rs            # KernelError, KernelResult y errno
     └── pe.rs               # parser PE/COFF para mapear la imagen UEFI
 ```
@@ -128,8 +138,8 @@ paging core, frame allocator o FPU.
 | `src/time.rs` | `Duration`, `Instant`, `ClockSource` y `Timer`. | Solo tipos/contratos; el reloj real y el tick están en `arch/x86_64/timer` y `kernel`. |
 | `src/task.rs` | `TaskId`, `ThreadId`, `TaskState` (incluye `Stopped`), `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair y la entrega de `SIGSTOP`/`SIGCONT` viven en `kernel` y este trait no se usa allí. |
 | `src/console.rs` | Trait `Console`, `write_str` y `NullConsole`. | El driver serie concreto vive en `kernel`/`kernel-drivers`. |
-| `src/kma.rs` | Cargador KMA-M0: parsea con `repos/kernel-libs/kma`, mapea una ventana propia en el slot PML4 288, protege W^X, ejecuta `init`/`exit` y libera tablas y frames. | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Rechaza imports/dependencias y verifica firma Ed25519, keyring y revocación antes de mapear (M1); una ventana fija simplifica M0, pero no soporta SMP real ni descarga en caliente. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
-| `src/kma_image.rs` | Plan de páginas por sección, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/kernel-libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
+| `src/kma/` | Cargador KMA M0-M3: `mod.rs` (constantes/layout), `error.rs` (errores/reports), `exports.rs` (keyring/exports), `quotas.rs` (límites), `registry.rs` (dependencias/refcount/generaciones/cuotas), `stats.rs` (stats/eventos/log), `loader.rs` (slots de 1 GiB, W^X, teardown, `run` one-shot) y `manager.rs` (`KmaManager`: carga/descarga persistente, rollback e instrumentación). | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Verifica firma Ed25519/keyring/revocación e imports versionados antes de mapear. Cada módulo usa un slot de 1 GiB dentro del PML4 288; la descarga con refcount/quiescencia está probada en host con mocks, pero la quiescencia SMP real/TLB shootdown y el cableado de `KmaManager` en `kernel/src/kma.rs` siguen pendientes de hardware/SMP. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
+| `src/kma_image.rs` | Plan de páginas por sección con base configurable y cuota de páginas, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/kernel-libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
 | `src/error.rs` | `KernelError` y `KernelResult`; mapeo a `errno` de Linux. | Contrato de errores del TCB; `NotSupported` no debe ocultarse como éxito. |
 
 ## 3. Mapa de módulos y dependencias internas
@@ -161,7 +171,8 @@ lib.rs
 ├── task.rs -> mem
 ├── time.rs -> (tipos)
 ├── console.rs -> (trait)
-├── kma.rs -> kma, paging, mem, user_space, frame, error
+├── kma/ -> kma (crate), kma_image, paging, mem, user_space, frame, error
+├── kma_image.rs -> kma (constantes/errores), mem
 ├── error.rs -> kernel-abi
 └── pe.rs -> (parser)
 ```
@@ -209,16 +220,20 @@ Checklist para tocar el TCB:
 ## 5. Dónde van los tests
 
 - **Tests unitarios de host**: dentro de cada archivo con
-  `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 192 tests. Por archivo: `paging` 21, `user_space` 19,
+  `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
+  `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
+- **Cobertura actual**: 209 tests. Por archivo: `paging` 21, `user_space` 19,
   `syscall` 16, `frame` 12, `fb` 12, `gdt` 5, `idt` 6, `clock` 3, `time` 6,
-  `smp` 13, `mmio` 8, `kma` 24, `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno,
+  `smp` 13, `mmio` 8, `kma` 41 (loader 19, manager 5, quotas 2, registry 10,
+  telemetría 1, fuzz 4), `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno,
   `apic`/`timer`/`ipi`/`msi`/`mod`/`percpu` 4 o menos y
   `console`/`error`/`irq`/`task`/`mem`/`pe`/`sync`/`tss`/`port` 1-3 cada uno
   (a fecha de esta revisión). `time` cubre conversiones de ciclos, saturación,
   frecuencia y wrap; `clock` cubre muestras TSC puras, rechazo de muestras
-  vacías/implausibles y el comportamiento host sin calibración.
-- **Smokes de guest**: en `kernel-tests` (boot, KMA-M0, timer/preempt, FPU,
+  vacías/implausibles y el comportamiento host sin calibración; `kma` cubre
+  además lifecycle M3, W^X/teardown con mocks, cuotas, telemetría y fuzzing
+  determinista de host.
+- **Smokes de guest**: en `kernel-tests` (boot, KMA-M0/M2, timer/preempt, FPU,
   señales, `mmap` file-backed con pins compartidos, job control, PTY, virtio,
   ext4 y overlay). Este repo no lanza QEMU.
 - Los tests de host no ejecutan `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni
@@ -259,6 +274,11 @@ Checklist para tocar el TCB:
 - `src/arch/x86_64/{exceptions,syscall,gdt,tss,idt}.rs` y `src/fpu.rs` son
   asm/TCB crítico: cualquier cambio requiere tests de host, smoke de QEMU y
   revisión de la checklist de seguridad.
+- `src/kma/` está dividido por responsabilidad (todos los archivos por debajo
+  del límite blando); `tests/` concentra los tests de host KMA. La descarga
+  segura de M3 está cubierta con mocks de page tables/frames; cualquier
+  cambio de slots, teardown o cuotas debe mantener `cargo test -p kernel-core`
+  y el smoke KMA sin ejecutar código de módulo en host.
 - El layout de `InterruptFrame` (22 `u64`) es contrato compartido con `kernel`;
   si cambia, actualiza `kernel` y los documentos de `docs/tecnica/` en el mismo
   bloque.

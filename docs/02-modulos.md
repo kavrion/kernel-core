@@ -18,7 +18,7 @@
 | `task` | `Task`, `Context`, `TaskState` (incluye `Stopped`), `Scheduler` trait |
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
 | `console` | trait `Console` y consola nula |
-| `kma` | cargador KMA-M0: ventana propia en el slot PML4 288, W^X, `init`/`exit` y liberación; `kma_image` planifica secciones, aplica relocaciones locales y valida `kma_module` |
+| `kma` | cargador KMA: `run` one-shot y `KmaManager` M3 con slots de 1 GiB en el slot PML4 288, W^X, `init`/`exit`, descarga con refcount/quiescencia, cuotas, stats/eventos, rollback y teardown de frames; `kma_image` planifica secciones con base y cuota, aplica relocaciones y valida `kma_module` |
 | `error` | `KernelError` y mapeo a `errno` |
 | `pe` | parser mínimo de cabeceras y secciones PE/COFF para mapear la imagen UEFI con W^X |
 

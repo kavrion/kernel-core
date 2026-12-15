@@ -15,7 +15,8 @@ use ::kma::{
 };
 
 use crate::kma::{
-    KMA_IMAGE_BASE, KMA_MAX_IMAGE_PAGES, KMA_MODULE_SYMBOL, KMA_NAME_MAX, KmaLoadError, KmaModuleV1,
+    KMA_IMAGE_BASE, KMA_MAX_IMAGE_PAGES, KMA_MODULE_SYMBOL, KMA_NAME_MAX, KmaLoadError,
+    KmaModuleV1, KmaQuotaError,
 };
 use crate::mem::{PAGE_SIZE, PageFlags};
 
@@ -57,6 +58,7 @@ pub(crate) struct ImageSection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImagePlan {
+    pub(crate) base: u64,
     pub(crate) sections: Vec<ImageSection>,
     pub(crate) pages: usize,
 }
@@ -68,7 +70,7 @@ impl ImagePlan {
 
     pub(crate) fn placement(&self, index: usize) -> Option<u64> {
         self.section(index)
-            .map(|section| KMA_IMAGE_BASE + section.offset as u64)
+            .map(|section| self.base + section.offset as u64)
     }
 
     pub(crate) fn placements(&self) -> Vec<SectionPlacement> {
@@ -76,7 +78,7 @@ impl ImagePlan {
             .iter()
             .map(|section| SectionPlacement {
                 index: section.index,
-                addr: KMA_IMAGE_BASE + section.offset as u64,
+                addr: self.base + section.offset as u64,
             })
             .collect()
     }
@@ -111,7 +113,27 @@ pub(crate) fn loader_limits() -> Limits {
     }
 }
 
+/// Parser limits for the lifecycle manager.
+///
+/// Dependencies and parameters are parsed so the manager can report typed
+/// registry/quota errors and reject unsupported parameters explicitly.
+pub(crate) fn manager_limits() -> Limits {
+    Limits {
+        max_dependencies: 64,
+        max_params: 64,
+        ..loader_limits()
+    }
+}
+
 pub(crate) fn plan_image(module: &Module<'_>) -> Result<ImagePlan, KmaLoadError> {
+    plan_image_with(module, KMA_IMAGE_BASE, KMA_MAX_IMAGE_PAGES)
+}
+
+pub(crate) fn plan_image_with(
+    module: &Module<'_>,
+    base: u64,
+    max_pages: usize,
+) -> Result<ImagePlan, KmaLoadError> {
     let mut sections = Vec::with_capacity(SECTIONS.len());
     let mut offset = 0usize;
     let mut first_page = 0usize;
@@ -145,10 +167,20 @@ pub(crate) fn plan_image(module: &Module<'_>) -> Result<ImagePlan, KmaLoadError>
     }
 
     let pages = offset / PAGE_SIZE;
-    if pages == 0 || pages > KMA_MAX_IMAGE_PAGES {
-        return Err(KmaLoadError::Unsupported("image larger than M0 limit"));
+    if pages == 0 {
+        return Err(KmaLoadError::BadModule("empty image"));
     }
-    Ok(ImagePlan { sections, pages })
+    if pages > max_pages {
+        return Err(KmaLoadError::Quota(KmaQuotaError::ImagePagesPerModule {
+            limit: max_pages,
+            actual: pages,
+        }));
+    }
+    Ok(ImagePlan {
+        base,
+        sections,
+        pages,
+    })
 }
 
 pub(crate) fn copy_sections(
@@ -230,16 +262,27 @@ pub(crate) fn apply_relocations(
         let value = i128::from(symbol_address)
             .checked_add(i128::from(relocation.addend))
             .ok_or(KmaLoadError::Relocation(KmaError::RelocationRange))?;
-        write_relocation(image, place, relocation.kind, value)?;
+        write_relocation_at(image, place, relocation.kind, value, plan.base)?;
     }
     Ok(module.relocations().len())
 }
 
+#[allow(dead_code)]
 pub(crate) fn write_relocation(
     image: &mut [u8],
     place: usize,
     kind: RelocKind,
     value: i128,
+) -> Result<(), KmaLoadError> {
+    write_relocation_at(image, place, kind, value, KMA_IMAGE_BASE)
+}
+
+pub(crate) fn write_relocation_at(
+    image: &mut [u8],
+    place: usize,
+    kind: RelocKind,
+    value: i128,
+    base: u64,
 ) -> Result<(), KmaLoadError> {
     match kind {
         RelocKind::Abs64 => {
@@ -258,7 +301,7 @@ pub(crate) fn write_relocation(
             write_bytes(image, place, &value.to_le_bytes())
         }
         RelocKind::Pc32 | RelocKind::Plt32 => {
-            let pc = i128::from(KMA_IMAGE_BASE)
+            let pc = i128::from(base)
                 .checked_add(i128::from(place as u64))
                 .ok_or(KmaLoadError::Relocation(KmaError::RelocationRange))?;
             let delta = value
@@ -360,7 +403,7 @@ pub(crate) fn check_module(
     let text_plan = plan
         .section(text.index)
         .ok_or(KmaLoadError::BadModule(".text not placed"))?;
-    let text_base = KMA_IMAGE_BASE + text_plan.offset as u64;
+    let text_base = plan.base + text_plan.offset as u64;
     let text_end = text_base
         .checked_add(text_plan.size as u64)
         .ok_or(KmaLoadError::BadModule(".text range"))?;
@@ -375,7 +418,7 @@ pub(crate) fn check_module(
     let rodata_plan = plan
         .section(rodata.index)
         .ok_or(KmaLoadError::BadModule(".rodata not placed"))?;
-    let rodata_base = KMA_IMAGE_BASE + rodata_plan.offset as u64;
+    let rodata_base = plan.base + rodata_plan.offset as u64;
     let rodata_end = rodata_base
         .checked_add(rodata_plan.size as u64)
         .ok_or(KmaLoadError::BadModule(".rodata range"))?;
@@ -393,7 +436,7 @@ pub(crate) fn check_module(
     }
     let name_offset = info
         .name
-        .checked_sub(KMA_IMAGE_BASE)
+        .checked_sub(plan.base)
         .ok_or(KmaLoadError::BadModule("name address"))?;
     let name_offset =
         usize::try_from(name_offset).map_err(|_| KmaLoadError::BadModule("name address"))?;

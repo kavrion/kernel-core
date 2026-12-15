@@ -1,12 +1,14 @@
 # 05 — KMA-M0: cargador mínimo de módulos
 
-[← Índice](../tecnica.md) · [Anterior: inicialización y testing](04-inicializacion-seguridad-testing.md)
+[← Índice](../tecnica.md) · [Anterior: inicialización y testing](04-inicializacion-seguridad-testing.md) · [Siguiente: KMA-M3](06-kma-m3.md)
 
 Este documento fija el contrato del cargador KMA-M0 implementado en
-[`src/kma.rs`](../../src/kma.rs) y [`src/kma_image.rs`](../../src/kma_image.rs), y
+[`src/kma/`](../../src/kma/) y [`src/kma_image.rs`](../../src/kma_image.rs), y
 su frontera con el parser de `repos/kernel-libs/kma`.
-No describe KMA-M1 (firmas Ed25519), los imports de kernel ni la descarga en
-caliente real: esos bloques quedan fuera de M0.
+M0 se conserva como camino de arranque (`kma::run`). Las firmas Ed25519 (M1),
+los exports/imports versionados y el registro (M2) y la descarga segura,
+cuotas, instrumentación y fuzzing (M3) se describen en
+[`06-kma-m3.md`](06-kma-m3.md); el detalle de API vive en ese documento.
 
 ## 1. Alcance
 
@@ -15,7 +17,7 @@ relocaciones locales, lo ejecuta con W^X y lo libera. El arranque no depende de
 ningún módulo: si algo falla, se registra `kernel: kma error ...` y el kernel
 sigue.
 
-| Incluido en M0 | Fuera de M0 |
+| Incluido en M0 | Añadido en M1-M3 (ver [06](06-kma-m3.md)) |
 |---|---|
 | ELF64 `ET_REL` y `.kma.meta` v1 vía `repos/kernel-libs/kma` | Firma Ed25519 y keyring |
 | ABI 1.0 y `vermagic` fijo | Imports/exports versionados |
@@ -59,7 +61,8 @@ declare ABI 1.0 y flags cero.
 
 1. `kma::Module::parse` con límites M0 (1 MiB, 64 secciones, 1024 símbolos,
    4096 relocaciones, metadatos de 8 KiB).
-2. `check_abi(1, 0)` y `check_vermagic(KMA_M0_VERMAGIC)`.
+2. Verificación de firma Ed25519/keyring/revocación (M1), `check_abi(1, 0)` y
+   `check_vermagic(KMA_M0_VERMAGIC)`.
 3. Rechazo de dependencias, parámetros, `KMA_FLAG_SMP`, `KMA_FLAG_NO_UNLOAD` y
    de cualquier símbolo indefinido distinto del símbolo nulo (imports).
 4. Plan de imagen: `.text`, `.rodata`, `.data`, `.bss` y `.kma.meta`, una o más
@@ -100,9 +103,9 @@ ventana es supervisor-only.
 ## 5. Errores y logs
 
 `KmaLoadError` es tipado y `Copy`: `Parse`, `Abi`, `Vermagic`, `Imports`,
-`Unsupported`, `BadModule`, `Relocation`, `NoMemory`, `Paging`, `InitFailed` y
-`UnloadFailed`. El kernel nunca hace `unwrap`/`expect` del resultado: escribe
-una línea y continúa.
+`Unsupported`, `BadModule`, `Relocation`, `Quota`, `NoMemory`, `Paging`,
+`InitFailed` y `UnloadFailed`. El kernel nunca hace `unwrap`/`expect` del
+resultado: escribe una línea y continúa.
 
 Secuencia de éxito en serie:
 
@@ -138,22 +141,28 @@ KMA=1 SMP=1 TIMEOUT=90 bash repos/kernel-tests/qemu/matrix-smoke.sh
 
 ## 7. Límites conocidos
 
-- Sin firma: M0 solo es aceptable en desarrollo. Producción exige KMA-M1.
-- Sin imports: cualquier símbolo indefinido (aunque no se use) se rechaza.
-- Sin descarga en caliente de módulos reales: el fixture se ejecuta y se
-  libera en el arranque; no hay `refcount`, quiescencia ni dependientes.
-- Ventana fija en el slot PML4 288; un futuro asignador dinámico la sustituirá.
+- El camino one-shot `run` rechaza dependencias, parámetros, SMP y
+  `KMA_FLAG_NO_UNLOAD`; la API persistente `KmaManager` de M3 soporta
+  dependencias, `NO_UNLOAD`, refcount, quiescencia, cuotas e instrumentación,
+  pero sigue rechazando SMP y parámetros.
+- La descarga en caliente de `KmaManager` está probada en host con mocks de
+  page tables y frames; la quiescencia real por CPU/TLB shootdown depende del
+  scheduler SMP (fase hardware/SMP) y el cableado en `kernel/src/kma.rs` sigue
+  usando `run`.
+- Ventana fija en el slot PML4 288 con slots de 1 GiB; un futuro asignador
+  dinámico la sustituirá.
 - El módulo se ejecuta en ring 0 y es código de confianza; la firma es la
   frontera de seguridad, no un sandbox.
-- Un fallo dentro del módulo (page fault, excepción) no se recupera en M0.
-- El frame allocator no devuelve contabilidad por módulo; M0 libera frames
-  pero no mide cuotas.
+- Un fallo dentro del módulo (page fault, excepción) no se recupera.
+- El frame allocator global no devuelve contabilidad por módulo; M3 aplica
+  cuotas de páginas en el registro y en el manager y libera los frames del
+  slot al descargar.
 
 ## 8. Verificación
 
 | Prueba | Qué cubre |
 |---|---|
-| `cargo test -p kernel-core --offline` | Layout del descriptor, plan de imagen, copia, relocaciones de las cinco clases, rechazo de descriptores manipulados y del fixture sin imports. |
+| `cargo test -p kernel-core --offline` | Layout del descriptor, plan de imagen, copia, relocaciones de las cinco clases, rechazo de descriptores manipulados, fixturas sin imports, lifecycle M3, cuotas, telemetría y fuzz de host. |
 | `cargo test -p kma --test fixture --offline` | El `.kmod` commiteado parsea, expone `kma_module` y resuelve sus tres relocaciones. |
 | `cargo check/clippy -p kernel-core --target x86_64-unknown-none` | Compilación bare-metal del loader. |
 | `python3 repos/kernel-tests/qemu/kma-smoke.py esp` | Carga real, ejecución de `init`/`exit`, unload y arranque normal en QEMU/OVMF. |

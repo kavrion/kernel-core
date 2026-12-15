@@ -8,15 +8,16 @@ explica cada mecanismo, qué archivo lo contiene y qué test lo fija.
 
 La documentación se organiza en cuatro niveles: este portal (`README.md`), el
 índice técnico (`tecnica.md`), el detalle por dominio (`tecnica/01-...md` a
-`tecnica/04-...md`, `tecnica/05-kma-m0.md`) y `estructura.md` (árbol, frontera de confianza y dónde
-añadir código). Los tests de host viven en `src/` y en `src/user_space/tests.rs`;
-los smokes de hardware viven en `kernel-tests`.
+`tecnica/04-...md`, `tecnica/05-kma-m0.md` y `tecnica/06-kma-m3.md`) y
+`estructura.md` (árbol, frontera de confianza y dónde añadir código). Los tests
+de host viven en `src/` (incluidos `src/user_space/tests.rs` y
+`src/kma/tests/`); los smokes de hardware viven en `kernel-tests`.
 
 | Nivel | Documento | Rol |
 |---|---|---|
 | Portal | `README.md` (este archivo) | Navegación, mapa por tareas y estado resumido. |
 | Índice | [`tecnica.md`](tecnica.md) | Tabla de dominios y criterio para elegir cada uno. |
-| Detalle | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md), [`02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md), [`03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md), [`04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md), [`05-kma-m0.md`](tecnica/05-kma-m0.md) | Contratos, firmas, tablas de bits, límites y cargador KMA-M0. |
+| Detalle | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md), [`02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md), [`03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md), [`04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md), [`05-kma-m0.md`](tecnica/05-kma-m0.md), [`06-kma-m3.md`](tecnica/06-kma-m3.md) | Contratos, firmas, tablas de bits, límites, cargador KMA-M0 y lifecycle M3. |
 | Estructura | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidades y límites de tamaño. |
 
 ## Cómo usar esta carpeta
@@ -29,7 +30,8 @@ los smokes de hardware viven en `kernel-tests`.
 | Añadir un módulo o mover código | `estructura.md` §4 | Checklist de `estructura.md` §4 |
 | Ver qué tests ejecutar | `estructura.md` §5 | Este documento, sección de tests |
 | Saber qué falta o qué es deuda | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Este documento, sección de límites |
-| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma.rs`](../src/kma.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma); `kma::tests`, `kma-smoke.py` |
+| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma/loader.rs`](../src/kma/loader.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma); `kma::tests`, `kma-smoke.py` |
+| Descargar módulos, cuotas, stats/eventos o fuzzing KMA-M3 | [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md) | [`../src/kma/manager.rs`](../src/kma/manager.rs), [`../src/kma/registry.rs`](../src/kma/registry.rs), [`../src/kma/tests/`](../src/kma/tests/) | Tests `kma::tests::{manager,quotas,telemetry,registry,fuzz}` |
 
 Regla de lectura: `docs/README.md` orienta; `tecnica.md` indexa; los documentos
 de `tecnica/` definen contratos; `estructura.md` explica el mapa físico y los
@@ -45,7 +47,8 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem`, `paging`, `user_space`, `frame`, `dma` y `fb`; ownership de `SOFTWARE_SHARED` y ventana del framebuffer. | Para entender o cambiar MMU, address spaces, frames, DMA o el acceso al framebuffer. | Implementador y reviewer. | mem, paging, frame, dma, fb |
 | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entry de syscall. | Para tocar interrupciones, contexto, FPU o syscalls. | Implementador y reviewer. | fpu, exceptions, syscall |
 | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Orden de inicialización, seguridad, testing y próximos pasos. | Para arrancar el TCB, auditar W^X/`unsafe` o planificar deuda. | Implementador, reviewer e integrador. | Inicialización, Seguridad, Testing |
-| [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | Contrato del cargador KMA-M0, ventana W^X, relocaciones, fixture y smoke. | Para cargar/ejecutar el módulo demo o entender sus límites. | Implementador, reviewer e integrador. | Alcance, Contrato, Flujo, W^X, Fixture |
+| [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | Contrato del cargador KMA-M0 one-shot, ventana W^X, relocaciones, fixture y smoke. | Para cargar/ejecutar el módulo demo o entender sus límites. | Implementador, reviewer e integrador. | Alcance, Contrato, Flujo, W^X, Fixture |
+| [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md) | KMA-M3: `KmaManager`, ciclo de vida load/unload, slots, teardown, rollback, cuotas, stats/eventos/logs, fuzzing y límites SMP/hardware. | Para usar la API persistente M3 o revisar qué queda diferido. | Implementador, reviewer e integrador. | Alcance, Registro, Manager, Cuotas, Ciclo de vida, Instrumentación, Fuzzing, Límites |
 | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidad por archivo, mapa de dependencias, TCB crítico, dónde añadir código/tests y límites. | Antes de crear o mover módulos, o para localizar código. | Implementador e integrador. | §1 Vista, §4 Dónde añadir, §5 Tests, §8 Notas |
 | [`../LICENSE`](../LICENSE) y [`../NOTICE`](../NOTICE) | Licencia dual GPL-3.0-or-later/comercial y atribución. | Distribución y cabeceras de archivos. | Integrador. | Texto legal |
 
@@ -118,12 +121,12 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración, instante y conversiones de ciclos/frecuencia con wrap. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer`, `cycles_to_duration`, `cycles_to_nanos`, `elapsed_cycles`, `frequency_from_cycles`, `ExtendedCounter` | 7 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
-| KMA-M1 | [`../src/kma.rs`](../src/kma.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma_tests.rs`](../src/kma_tests.rs) | Cargador M0 + firma Ed25519/keyring/revocación: ventana propia en el slot PML4 288, plan de secciones, relocaciones locales, W^X, `kma_module`, `init`/`exit` y liberación. | `KMA_IMAGE_BASE`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaRun`, `KmaKeyring`, `run`, `run_with_keyring` | 13 |
+| KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. SMP real y cableado en `kernel` pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
-Total: **192 tests de host**. La tabla resume responsabilidades; el detalle de
+Total: **209 tests de host**. La tabla resume responsabilidades; el detalle de
 firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
-`tecnica/03-cpu-irq-fpu-syscall.md` y `tecnica/05-kma-m0.md` (índice en
-`tecnica.md`).
+`tecnica/03-cpu-irq-fpu-syscall.md`, `tecnica/05-kma-m0.md` y
+`tecnica/06-kma-m3.md` (índice en `tecnica.md`).
 
 ## Superficie pública y contratos estables
 
@@ -199,13 +202,14 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (192) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
+| Host (209) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 
 Reparto orientativo: `paging` 21, `user_space` 19, `syscall` 16, `frame` 12,
-`fb` 12, GDT/FPU/IDT 5 cada uno, excepciones/CPU/DMA 4 cada uno, y el resto de
-módulos entre 1 y 3. El total y el reparto se actualizan al cerrar cada bloque.
+`fb` 12, `kma` 41, GDT/FPU/IDT 5 cada uno, excepciones/CPU/DMA 4 cada uno, y el
+resto de módulos entre 1 y 3. El total y el reparto se actualizan al cerrar
+cada bloque.
 
 Los smokes de guest, desde la raíz del workspace y con la imagen generada antes
 con `cargo xtask image`:
@@ -247,6 +251,12 @@ de PTY.
 - `src/paging.rs` (~1.8k líneas) y `src/arch/x86_64/syscall.rs` (~1.1k) superan
   el límite duro de 800 líneas. Deben dividirse antes de añadir más
   responsabilidades.
+- KMA-M3 está implementado en `src/kma/` y probado en host con mocks de page
+  tables/frames (slots de 1 GiB, teardown, cuotas, stats/eventos, rollback y
+  fuzzing determinista). La quiescencia real por CPU/TLB shootdown, la
+  ejecución de `KmaManager` con APs y hardware real, el fuzzing con cobertura y
+  el cableado de `KmaManager` en `kernel/src/kma.rs` quedan diferidos a la
+  fase hardware/SMP.
 - El acceso al framebuffer ya está encapsulado en `fb::FbMem`, pero la consola
   F4.0 (cursor, scroll, fuentes y salida de logs) y la migración del patrón de
   `kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar

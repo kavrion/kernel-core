@@ -1,34 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Kavrion-Commercial
 // Copyright (C) 2026 Kavrion - X - Xscriptor
 
-//! Host tests for the KMA loader, exports, registry and one-shot runner.
+//! Host tests for fixture parsing, image building, relocations and signatures.
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::{offset_of, size_of};
 
 use ::kma::{
-    ExportKind, Import, KMA_DATA_SECTION, KMA_RODATA_SECTION, KMA_TEXT_SECTION, KmaExport,
-    RelocKind,
+    ExportKind, Import, KMA_DATA_SECTION, KMA_RODATA_SECTION, KMA_TEXT_SECTION, KmaError,
+    KmaExport, Module, RelocKind,
 };
 
-use super::*;
+use crate::kma::*;
 use crate::kma_image::*;
+use crate::mem::{PAGE_SIZE, VirtAddr};
 
-const DEMO: &[u8] = include_bytes!("../../kernel-libs/kma/fixtures/demo.kmod");
-
-fn parsed() -> Module<'static> {
-    Module::parse(DEMO, &loader_limits()).expect("demo fixture must parse")
-}
-
-fn built() -> (Module<'static>, ImagePlan, Vec<u8>) {
-    let module = parsed();
-    let plan = plan_image(&module).expect("demo plan");
-    let mut image = vec![0u8; plan.pages * PAGE_SIZE];
-    copy_sections(&module, &plan, &mut image).expect("demo sections");
-    let exports = DEFAULT_EXPORTS.entries();
-    apply_relocations(&mut image, &module, &plan, &exports).expect("demo relocations");
-    (module, plan, image)
-}
+use super::support::*;
 
 #[test]
 fn module_abi_layout_is_stable() {
@@ -43,12 +32,15 @@ fn module_abi_layout_is_stable() {
     assert_eq!(size_of::<KmaContext>(), 8);
     assert_eq!(KMA_IMAGE_BASE % (1 << 21), 0);
     assert_eq!(PML4_SLOT, 288);
+    assert_eq!(KMA_MAX_WINDOW_SLOTS, 512);
+    assert!(KMA_SLOT_STRIDE >= KMA_MAX_IMAGE_PAGES as u64 * PAGE_BYTES);
 }
 
 #[test]
 fn demo_plan_is_one_page_per_mandatory_section() {
     let module = parsed();
     let plan = plan_image(&module).expect("demo plan");
+    assert_eq!(plan.base, KMA_IMAGE_BASE);
     assert_eq!(plan.pages, 5);
     assert_eq!(plan.sections.len(), 5);
     assert_eq!(plan.sections[0].kind, SectionKind::Text);
@@ -59,6 +51,23 @@ fn demo_plan_is_one_page_per_mandatory_section() {
     assert_eq!(plan.sections[0].offset, 0);
     assert_eq!(plan.sections[1].offset, PAGE_SIZE);
     assert_eq!(plan.sections[4].offset, 4 * PAGE_SIZE);
+}
+
+#[test]
+fn plan_respects_per_module_quota_and_custom_base() {
+    let module = parsed();
+    assert_eq!(
+        plan_image_with(&module, KMA_IMAGE_BASE, 4),
+        Err(KmaLoadError::Quota(KmaQuotaError::ImagePagesPerModule {
+            limit: 4,
+            actual: 5,
+        }))
+    );
+    let base = KMA_IMAGE_BASE + KMA_SLOT_STRIDE;
+    let plan = plan_image_with(&module, base, 5).expect("custom base plan");
+    assert_eq!(plan.base, base);
+    assert_eq!(plan.placement(plan.sections[0].index), Some(base));
+    assert_eq!(plan.placements()[1].addr, base + PAGE_SIZE as u64);
 }
 
 #[test]
@@ -81,6 +90,16 @@ fn demo_image_relocates_the_module_descriptor() {
     assert_eq!(record.info.name_len, 8);
     assert_eq!((record.info.abi_major, record.info.abi_minor), (1, 0));
     assert_eq!(record.info.flags, 0);
+
+    // A relocated image for another slot must use that slot's base.
+    let base = KMA_IMAGE_BASE + KMA_SLOT_STRIDE;
+    let second_plan = plan_image_with(&module, base, 5).expect("second plan");
+    let mut second_image = vec![0u8; second_plan.pages * PAGE_SIZE];
+    copy_sections(&module, &second_plan, &mut second_image).expect("sections");
+    let exports = DEFAULT_EXPORTS.entries();
+    apply_relocations(&mut second_image, &module, &second_plan, &exports).expect("relocs");
+    let second_record = check_module(&module, &second_plan, &second_image).expect("record");
+    assert_eq!(second_record.info.init, base + init.value);
 }
 
 #[test]
@@ -134,6 +153,14 @@ fn write_relocation_covers_every_m0_kind() {
     assert_eq!(
         i32::from_le_bytes(image[20..24].try_into().unwrap()),
         0x20 - 20
+    );
+
+    let base = KMA_IMAGE_BASE + KMA_SLOT_STRIDE;
+    let relocated = i128::from(base) + 0x20;
+    write_relocation_at(&mut image, 24, RelocKind::Pc32, relocated, base).unwrap();
+    assert_eq!(
+        i32::from_le_bytes(image[24..28].try_into().unwrap()),
+        0x20 - 24
     );
 }
 
@@ -206,7 +233,9 @@ fn demo_has_no_imports_or_dependencies() {
 #[test]
 fn window_base_is_kernel_and_page_aligned() {
     assert_eq!(KMA_IMAGE_BASE % PAGE_BYTES, 0);
+    assert_eq!(KMA_SLOT_STRIDE % PAGE_BYTES, 0);
     assert!(VirtAddr::new(KMA_IMAGE_BASE).is_kernel());
+    assert!(VirtAddr::new(KMA_IMAGE_BASE + KMA_SLOT_STRIDE).is_kernel());
 }
 
 #[test]
@@ -326,263 +355,6 @@ fn default_exports_reject_version_and_kind_mismatches() {
 }
 
 #[test]
-fn registry_validates_versions_and_load_order() {
-    let mut registry = KmaRegistry::new();
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "1.2.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("register base");
-    let app_dependencies = [("kma-base", ">=1.0.0")];
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-app",
-            version: "0.1.0",
-            dependencies: &app_dependencies,
-            flags: 0,
-        })
-        .expect("register app");
-
-    assert_eq!(registry.len(), 2);
-    assert!(!registry.is_empty());
-    assert_eq!(
-        registry.version("kma-base"),
-        Some(::kma::Version::new(1, 2, 0))
-    );
-    assert_eq!(
-        registry.load_dependency("kma-base", ">=1.0.0"),
-        Ok(vec![String::from("kma-base")])
-    );
-    assert_eq!(
-        registry.load_order("kma-app"),
-        Ok(vec![String::from("kma-base"), String::from("kma-app")])
-    );
-    assert_eq!(
-        registry.load_dependency("kma-base", "^2.0.0"),
-        Err(KmaRegistryError::VersionMismatch {
-            module: String::from("kma-base"),
-            required: String::from("^2.0.0"),
-            actual: String::from("1.2.0"),
-        })
-    );
-    assert_eq!(
-        registry.load_dependency("kma-absent", ">=1.0.0"),
-        Err(KmaRegistryError::MissingModule(String::from("kma-absent")))
-    );
-    assert_eq!(
-        registry.load_dependency("kma-base", "1.x"),
-        Err(KmaRegistryError::BadRequirement(
-            ::kma::SemverError::BadVersion
-        ))
-    );
-}
-
-#[test]
-fn registry_detects_cycles_and_missing_dependencies() {
-    let mut registry = KmaRegistry::new();
-    let a_dependencies = [("kma-b", ">=1.0.0")];
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-a",
-            version: "1.0.0",
-            dependencies: &a_dependencies,
-            flags: 0,
-        })
-        .expect("register a");
-    let b_dependencies = [("kma-a", ">=1.0.0")];
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-b",
-            version: "1.0.0",
-            dependencies: &b_dependencies,
-            flags: 0,
-        })
-        .expect("register b");
-    assert!(matches!(
-        registry.load_order("kma-a"),
-        Err(KmaRegistryError::Cycle(_))
-    ));
-
-    let mut registry = KmaRegistry::new();
-    let missing_dependency = [("kma-missing", ">=1.0.0")];
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-orphan",
-            version: "1.0.0",
-            dependencies: &missing_dependency,
-            flags: 0,
-        })
-        .expect("register orphan");
-    assert_eq!(
-        registry.load_order("kma-orphan"),
-        Err(KmaRegistryError::MissingDependency(String::from(
-            "kma-missing"
-        )))
-    );
-
-    let mut registry = KmaRegistry::new();
-    let self_dependency = [("kma-self", ">=1.0.0")];
-    assert_eq!(
-        registry.register(KmaModuleSpec {
-            name: "kma-self",
-            version: "1.0.0",
-            dependencies: &self_dependency,
-            flags: 0,
-        }),
-        Err(KmaRegistryError::Cycle(String::from("kma-self")))
-    );
-}
-
-#[test]
-fn registry_reference_counts_block_unload() {
-    let mut registry = KmaRegistry::new();
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "1.0.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("register base");
-
-    let first = registry.acquire("kma-base").expect("first acquire");
-    let second = registry.acquire("kma-base").expect("second acquire");
-    assert_eq!(registry.refcount("kma-base"), Some(2));
-    assert_eq!(registry.unload("kma-base"), Err(KmaRegistryError::Busy(2)));
-    assert_eq!(registry.state("kma-base"), Some(KmaModuleState::Quiescing));
-    assert_eq!(
-        registry.acquire("kma-base"),
-        Err(KmaRegistryError::Quiescing)
-    );
-
-    registry.release(first.clone()).expect("release first");
-    assert_eq!(registry.refcount("kma-base"), Some(1));
-    registry.release(second).expect("release second");
-    assert_eq!(registry.refcount("kma-base"), Some(0));
-    assert_eq!(registry.release(first), Err(KmaRegistryError::StaleHandle));
-
-    registry.complete_unload("kma-base").expect("unload base");
-    assert_eq!(registry.state("kma-base"), None);
-    assert_eq!(registry.refcount("kma-base"), None);
-}
-
-#[test]
-fn registry_quiescence_rejects_new_references() {
-    let mut registry = KmaRegistry::new();
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "1.0.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("register base");
-
-    let handle = registry.acquire("kma-base").expect("acquire");
-    registry.request_unload("kma-base").expect("request unload");
-    assert_eq!(registry.state("kma-base"), Some(KmaModuleState::Quiescing));
-    assert_eq!(
-        registry.acquire("kma-base"),
-        Err(KmaRegistryError::Quiescing)
-    );
-    assert_eq!(
-        registry.complete_unload("kma-base"),
-        Err(KmaRegistryError::Busy(1))
-    );
-    registry.release(handle).expect("release");
-    registry
-        .complete_unload("kma-base")
-        .expect("complete unload");
-    assert!(registry.is_empty());
-}
-
-#[test]
-fn registry_rejects_unload_with_dependents_or_no_unload() {
-    let mut registry = KmaRegistry::new();
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "1.0.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("register base");
-    let app_dependencies = [("kma-base", ">=1.0.0")];
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-app",
-            version: "1.0.0",
-            dependencies: &app_dependencies,
-            flags: 0,
-        })
-        .expect("register app");
-
-    assert_eq!(
-        registry.request_unload("kma-base"),
-        Err(KmaRegistryError::HasDependents)
-    );
-    assert_eq!(
-        registry.dependents("kma-base").collect::<Vec<_>>(),
-        vec!["kma-app"]
-    );
-    registry.unload("kma-app").expect("unload app");
-    registry.unload("kma-base").expect("unload base");
-
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-pinned",
-            version: "1.0.0",
-            dependencies: &[],
-            flags: KMA_FLAG_NO_UNLOAD,
-        })
-        .expect("register pinned");
-    assert_eq!(
-        registry.unload("kma-pinned"),
-        Err(KmaRegistryError::NoUnload)
-    );
-    assert_eq!(registry.state("kma-pinned"), Some(KmaModuleState::Loaded));
-}
-
-#[test]
-fn registry_rejects_stale_handles_after_reload() {
-    let mut registry = KmaRegistry::new();
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "1.0.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("register base");
-    let handle = registry.acquire("kma-base").expect("acquire");
-    registry.release(handle.clone()).expect("release");
-    registry.unload("kma-base").expect("unload");
-
-    registry
-        .register(KmaModuleSpec {
-            name: "kma-base",
-            version: "2.0.0",
-            dependencies: &[],
-            flags: 0,
-        })
-        .expect("re-register base");
-    assert_eq!(registry.release(handle), Err(KmaRegistryError::StaleHandle));
-    assert_eq!(
-        registry.version("kma-base"),
-        Some(::kma::Version::new(2, 0, 0))
-    );
-}
-
-const DEMO_IMPORTS: &[u8] = include_bytes!("../../kernel-libs/kma/fixtures/demo-imports.kmod");
-
-fn parsed_imports() -> Module<'static> {
-    Module::parse(DEMO_IMPORTS, &loader_limits()).expect("imports fixture must parse")
-}
-
-#[test]
 fn demo_imports_fixture_matches_default_exports() {
     let module = parsed_imports();
     DEFAULT_KEYRING
@@ -664,8 +436,6 @@ fn demo_imports_reject_missing_and_stale_exports() {
         Err(KmaError::ImportVersionMismatch(add_index))
     );
 }
-
-const DEMO_DEPS: &[u8] = include_bytes!("../../kernel-libs/kma/fixtures/demo-deps.kmod");
 
 #[test]
 fn demo_deps_metadata_drives_the_registry() {
