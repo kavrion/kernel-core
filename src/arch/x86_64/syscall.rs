@@ -142,9 +142,21 @@ unsafe impl Sync for SyscallStack {}
 static SYSCALL_STACK: SyscallStack = SyscallStack(UnsafeCell::new([0; SYSCALL_STACK_SIZE]));
 
 /// Number of stacks in the child process pool.
-pub const CHILD_STACK_COUNT: usize = 7;
+///
+/// The early layout assigns the static syscall stack to slot 0 (PID 1) and one
+/// pool stack to each child slot `1..=CHILD_STACK_COUNT`, so the early layout
+/// covers [`CHILD_STACK_PROCESS_LIMIT`] slots. This must stay in sync with
+/// `kernel::process::MAX_PROCESSES` (32 slots -> 31 child stacks, enforced by
+/// an assert in both crates). The full scheduler in `kernel` currently gives
+/// every slot its own heap-backed 128 KiB stack and keeps this pool as the
+/// static fallback for the early entry.
+pub const CHILD_STACK_COUNT: usize = 31;
+/// Process slots covered by the static syscall stack plus the child stack pool.
+pub const CHILD_STACK_PROCESS_LIMIT: usize = CHILD_STACK_COUNT + 1;
 /// Size of each child process kernel stack.
 pub const CHILD_STACK_SIZE: usize = 16 * 1024;
+
+const _: () = assert!(CHILD_STACK_PROCESS_LIMIT == 32);
 
 #[repr(C, align(16))]
 struct ChildStack(UnsafeCell<[u8; CHILD_STACK_SIZE]>);
@@ -1122,11 +1134,21 @@ mod tests {
 
     #[test]
     fn child_stack_pool_is_aligned_and_distinct() {
+        assert_eq!(CHILD_STACK_COUNT, 31);
+        assert_eq!(CHILD_STACK_PROCESS_LIMIT, 32);
         let first = child_stack_top(0).expect("first child stack");
         let second = child_stack_top(1).expect("second child stack");
         assert_eq!(first % 16, 0);
         assert_eq!(second % 16, 0);
         assert_eq!(second - first, CHILD_STACK_SIZE as u64);
+        let last = child_stack_top(CHILD_STACK_COUNT - 1).expect("last child stack");
+        assert_eq!(last % 16, 0);
+        let mut previous = first;
+        for index in 1..CHILD_STACK_COUNT {
+            let top = child_stack_top(index).expect("child stack in range");
+            assert_eq!(top - previous, CHILD_STACK_SIZE as u64);
+            previous = top;
+        }
         assert_eq!(child_stack_top(CHILD_STACK_COUNT), None);
     }
 

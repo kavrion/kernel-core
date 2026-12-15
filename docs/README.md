@@ -106,7 +106,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Paging | [`../src/paging.rs`](../src/paging.rs) | Builder de 4 niveles, identidad/direct map, ventana baja, `SOFTWARE_SHARED` y traits de memoria. | `PageTableEntry` (`SOFTWARE_SHARED`, `is_shared`), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory` | 21 |
 | Address spaces | [`../src/user_space.rs`](../src/user_space.rs) | Región alta, clonado/limpieza/destrucción, ownership de `SOFTWARE_SHARED`, validación por PTE y mprotect/munmap. | `USER_HIGH_BASE`, `UserAccess`, `validate_user_range`, `clone_user_space`, `clear_user_space`, `destroy_user_space`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` | 19 |
 | Frame allocator | [`../src/frame.rs`](../src/frame.rs) | Bitmap sobre el mapa UEFI, next-fit, runs contiguos y contadores. | `BitmapFrameAllocator::{new, init, alloc_frame, alloc_contiguous, free_frame, reserve_range}` y contadores | 12 |
-| DMA | [`../src/dma.rs`](../src/dma.rs) | Buffers contiguos sobre identidad, acceso volátil y bounds checks. | `DmaBuffer::{alloc, phys, frame, len, as_slice, as_mut_slice, read_*, write_*}` | 4 |
+| DMA | [`../src/dma.rs`](../src/dma.rs) | Buffers contiguos sobre identidad, acceso volátil y bounds checks; `read_u16` alineado sin fences por carga (el llamador fencea al observar cambio o tras el bucle). | `DmaBuffer::{alloc, phys, frame, len, as_slice, as_mut_slice, read_*, write_*}` | 4 |
 | Framebuffer | [`../src/fb.rs`](../src/fb.rs) | Ventana GOP validada; único acceso mutable al firmware y único `unsafe` de framebuffer del TCB. | `FbMem::{new, from_info, with_mut, base, len, is_empty, width, height, stride, bytes_per_pixel, format}`, `BYTES_PER_PIXEL` | 12 |
 | FPU | [`../src/fpu.rs`](../src/fpu.rs) | Estado x87/SSE por tarea con FXSAVE/FXRSTOR. | `FpuState`, `default_state`, `scratch_state`, `save_scratch_to`, `reset_scratch`, `restore`, `init` | 5 |
 | CPU | [`../src/cpu.rs`](../src/cpu.rs) | `hlt`, TSC, CR3, FS base, cambio de address space y features. | `CpuId`, `current`, `halt`, `rdtsc`, `read_cr3`, `write_cr3`, `read_fs_base`, `write_fs_base`, `switch_address_space`, `CpuFeatures` | 4 |
@@ -255,10 +255,12 @@ de PTY.
   No hay IOMMU ni cambios de atributos de caché después de mapear; `kernel`
   debe aportar el mapper real (`PageTableBuilder` con `with_root`), la
   asignación DMA y el probe del dispositivo.
-- La entrada temprana usa una pila estática de 16 KiB y un pool de 7 pilas de
-  16 KiB; el scheduler de `kernel` usa pilas de 64 KiB en el heap porque las
-  estáticas desbordaban con `fork` + busybox. No cambiar el contrato de
-  `set_kernel_stack` con una syscall en vuelo.
+- La entrada temprana usa una pila estática de 16 KiB para el slot 0 (PID 1) y
+  un pool de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
+  `CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES = 32` de
+  `kernel`); el scheduler de `kernel` usa 32 pilas de 128 KiB en el heap
+  (4 MiB) porque las estáticas desbordaban con `fork` + busybox. No cambiar el
+  contrato de `set_kernel_stack` con una syscall en vuelo.
 - `DmaBuffer` no libera frames; la contabilidad por proceso y los límites de
   memoria siguen pendientes. La liberación de address spaces sí existe y el
   reaping la usa.
