@@ -8,6 +8,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::apic::LocalApic;
 use super::exceptions::InterruptFrame;
+use crate::time::{self, Duration};
 
 pub use crate::time::{FALLBACK_REALTIME_EPOCH, realtime_epoch, set_realtime_epoch};
 
@@ -18,11 +19,17 @@ pub const TIMER_VECTOR: u8 = 32;
 /// With the divide-by-16 LAPIC clock this value keeps the preemption quantum
 /// short (tens of milliseconds on QEMU/TCG) so a CPU-bound ring-3 task is
 /// descheduled reliably even when a smoke run is much faster than the tick.
-/// The timer is still uncalibrated; `TIMER_TICKS_PER_SEC` in the kernel syscall
-/// layer remains nominal.
+/// The LAPIC tick rate is still nominal; `TIMER_TICKS_PER_SEC` in the kernel
+/// syscall layer remains nominal. Wall/monotonic time uses the calibrated TSC
+/// clock in [`super::clock`].
 pub const TIMER_INITIAL_COUNT: u32 = 100_000;
 /// LAPIC divide configuration for divide-by-16.
 pub const TIMER_DIVIDE: u8 = 0b0011;
+/// Nominal LAPIC tick rate used by the fallback monotonic conversion.
+///
+/// Must match `kernel::syscall::TIMER_TICKS_PER_SEC`; `kernel-core` cannot
+/// depend on `kernel`, so the value is duplicated and documented.
+pub const NOMINAL_TICKS_PER_SEC: u64 = 100;
 
 /// Timer initialization error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +85,9 @@ pub fn init(local_apic_base: u32) -> Result<(), TimerError> {
     let lapic = LocalApic::new(local_apic_base as u64);
     lapic.enable();
     mask_pic();
+    // Best-effort TSC calibration with interrupts still masked (PIT channel 2
+    // one-shot). Failure keeps the nominal tick fallback in `clock`.
+    let _ = super::clock::init();
     lapic.set_timer_periodic(TIMER_VECTOR, TIMER_INITIAL_COUNT, TIMER_DIVIDE);
     Ok(())
 }
@@ -93,6 +103,27 @@ pub fn on_timer() {
 
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Acquire)
+}
+
+/// Monotonic nanoseconds since clock initialization.
+///
+/// Uses the calibrated TSC in [`super::clock`] when available; otherwise
+/// falls back to [`ticks`] at [`NOMINAL_TICKS_PER_SEC`], preserving the
+/// historical behaviour (and its `IF=0` freeze) until calibration succeeds.
+/// Both sources are readable with interrupts masked.
+pub fn monotonic_nanos() -> u64 {
+    match super::clock::elapsed_nanos() {
+        Some(nanos) => nanos,
+        None => time::cycles_to_nanos(ticks(), NOMINAL_TICKS_PER_SEC),
+    }
+}
+
+/// Monotonic time since clock initialization as a [`Duration`].
+pub fn monotonic_duration() -> Duration {
+    match super::clock::elapsed_duration() {
+        Some(duration) => duration,
+        None => time::cycles_to_duration(ticks(), NOMINAL_TICKS_PER_SEC),
+    }
 }
 
 pub fn apic_base() -> u64 {
@@ -199,5 +230,24 @@ mod tests {
         assert_eq!(PROBE_FRAME.load(Ordering::Acquire), address as usize);
 
         TIMER_HOOK.store(0, Ordering::Release);
+    }
+
+    #[test]
+    fn nominal_fallback_converts_ticks_to_time() {
+        assert_eq!(NOMINAL_TICKS_PER_SEC, 100);
+        assert_eq!(time::cycles_to_nanos(1, NOMINAL_TICKS_PER_SEC), 10_000_000);
+        assert_eq!(
+            time::cycles_to_duration(100, NOMINAL_TICKS_PER_SEC),
+            Duration::from_nanos(1_000_000_000)
+        );
+        // Host clock calibration fails, so the monotonic API uses the tick
+        // fallback and never moves backwards.
+        let before = monotonic_nanos();
+        let after = monotonic_nanos();
+        assert!(after >= before);
+        assert_eq!(
+            monotonic_duration(),
+            time::cycles_to_duration(ticks(), NOMINAL_TICKS_PER_SEC)
+        );
     }
 }

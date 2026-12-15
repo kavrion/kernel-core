@@ -31,20 +31,31 @@ rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
 `MmioMapper`, que `kernel` debe implementar con `PageTableBuilder`; no hay unmap
 automático, IOMMU ni cambios de caché posteriores al mapeo.
 
-KMA: además de M0 en `src/kma.rs` (ventana propia, relocaciones, W^X,
-`init`/`exit` y liberación), M1 verifica firmas Ed25519 con `KmaKeyring`
-(`DEFAULT_KEYRING` con la clave de desarrollo), revocación por
-`(key_id, build_id)` y digest canónico de `kma`; un fixture manipulado se
-rechaza con `BadSignature`. M2 añade exports del kernel (`kma_add`,
-`kma_kernel_magic`), imports versionados por FNV-1a, `KmaRegistry` con
-dependencias/orden/ciclos, refcount y quiescencia. El contrato está en [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md).
+KMA: el camino de arranque sigue siendo `kma::run` en `src/kma/loader.rs`
+(ventana propia en el slot PML4 288, relocaciones, W^X, `init`/`exit` y
+liberación). M1 verifica firmas Ed25519 con `KmaKeyring` (`DEFAULT_KEYRING`
+con la clave de desarrollo), revocación por `(key_id, build_id)` y digest
+canónico de `kma`; un fixture manipulado se rechaza con `BadSignature`. M2
+añade exports del kernel (`kma_add`, `kma_kernel_magic`), imports versionados
+por FNV-1a y `KmaRegistry` con dependencias/orden/ciclos/refcount. M3 añade
+`KmaManager` en `src/kma/manager.rs`: slots independientes de 1 GiB, descarga
+con quiescencia, rechazo por referencias (`Busy`), dependientes o
+`NO_UNLOAD`, teardown de page tables/frames con `detach_slot`, rollback de
+`init`/mapeo fallidos, handles con generación `u64`, cuotas tipadas
+(`KmaQuotas`/`KmaQuotaError`), instrumentación (`KmaStats`, `KmaEventLog`,
+`write_log`) y tests de fuzzing determinista de host. La quiescencia real por
+CPU/TLB shootdown, el cableado de `KmaManager` en `kernel/src/kma.rs` y la
+validación en hardware/SMP quedan pendientes. Contratos en
+[`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) y
+[`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md).
 
 MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
 con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
 `0xF0`/`0xF1` comparten stub y despacho.
 
-Tests de host: **185 en este crate** (13 de `smp`, 8 de `mmio`, KMA-M1/M2,
-`percpu`/IPI y MSI). Los smokes de QEMU/OVMF viven en `kernel-tests`.
+Tests de host: **209 en este crate** (41 de KMA-M0/M1/M2/M3, 13 de `smp`, 8 de
+`mmio`, `percpu`/IPI, MSI, y conversiones/calibración del reloj monótono). Los
+smokes de QEMU/OVMF viven en `kernel-tests`.
 
 ## Build
 

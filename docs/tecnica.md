@@ -9,9 +9,10 @@ este archivo solo indexa y no repite firmas ni tablas de bits.
 |---|---|---|
 | [`tecnica/01-frontera-y-modulos.md`](tecnica/01-frontera-y-modulos.md) | Propósito, frontera de confianza (TCB frente a safe Rust) y mapa de módulos por grupo. | Para entender qué entra en el TCB y qué documento explica cada módulo. |
 | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) | `mem` (`PageFlags`), `paging` (PTE, page tables, `SOFTWARE_SHARED`), `user_space`, `frame`, `dma`, `fb` (ventana del framebuffer) y `mmio` (ventanas de registros y `MmioMapper`). | Para tocar MMU, page tables, address spaces, memoria física contigua, buffers DMA, MMIO o el acceso al framebuffer. |
-| [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entrada `syscall`/`int 0x80`. | Para revisar entrada/salida de CPU, interrupciones, cambio de contexto, FPU o syscalls. |
+| [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) | Port I/O, LAPIC/ring 3, reloj monótono TSC (`clock`), FPU, `sync`, IRQ, CPU, task/time, PE/console/error, excepciones y entrada `syscall`/`int 0x80`. | Para revisar entrada/salida de CPU, interrupciones, reloj monótono, cambio de contexto, FPU o syscalls. |
 | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Orden de inicialización, invariantes de seguridad, suite de host y próximos pasos. | Para arrancar el TCB, revisar W^X/`unsafe` o planificar deuda y límites. |
-| [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | Cargador KMA-M0: contrato `kma_module`, ventana PML4 288, relocaciones, W^X, fixture, errores y límites. | Para cargar/ejecutar el módulo demo o revisar su seguridad. |
+| [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | Cargador KMA-M0 one-shot: contrato `kma_module`, ventana PML4 288, relocaciones, W^X, fixture, errores y límites. | Para cargar/ejecutar el módulo demo o revisar su seguridad. |
+| [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md) | KMA-M3: `KmaManager`, ciclo de vida load/unload, slots, teardown, rollback, cuotas, stats/eventos/logs, fuzzing de host y límites SMP/hardware. | Para usar la API persistente M3 o entender qué queda diferido a SMP/hardware. |
 
 ## Regla de lectura
 

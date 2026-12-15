@@ -12,8 +12,9 @@ la frontera de confianza.
 `x86_64-unknown-none` y para host en tests. El `unsafe` estructural del kernel
 vive aquí, con `// SAFETY:` y una API segura alrededor; `kernel` mantiene
 excepciones documentadas en init/userland. No depende de servicios. No
-hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/` y los
-smokes de guest en `kernel-tests`.
+hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/`
+(incluidos `src/kma/tests/` y `src/user_space/tests.rs`) y los smokes de guest
+en `kernel-tests`.
 
 ```text
 kernel-core/
@@ -29,7 +30,8 @@ kernel-core/
 │   │   ├── 02-paging-frames-dma.md
 │   │   ├── 03-cpu-irq-fpu-syscall.md
 │   │   ├── 04-inicializacion-seguridad-testing.md
-│   │   └── 05-kma-m0.md
+│   │   ├── 05-kma-m0.md
+│   │   └── 06-kma-m3.md
 │   └── estructura.md       # este documento
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
@@ -41,7 +43,8 @@ kernel-core/
     │   ├── idt.rs          # IDT de 256 entradas
     │   ├── exceptions.rs   # stubs, InterruptFrame y dispatcher
     │   ├── syscall.rs      # entrada syscall/int 0x80, frame y hooks
-    │   ├── timer.rs        # LAPIC timer, vector 32 y tick
+    │   ├── timer.rs        # LAPIC timer, vector 32, tick y reloj monótono
+    │   ├── clock.rs        # TSC calibrado con PIT: frecuencia y tiempo monótono
     │   ├── apic.rs         # MMIO del LAPIC, ICR e IPIs
     │   ├── smp/
     │   │   ├── mod.rs      # parking, stacks, IPIs y ap_entry
@@ -66,9 +69,17 @@ kernel-core/
     ├── task.rs             # Task, Context, TaskState y Scheduler
     ├── time.rs             # Duration, Instant, ClockSource y Timer
     ├── console.rs          # trait Console y NullConsole
-    ├── kma.rs              # KMA-M0: ventana, page tables, W^X, init/exit y unload
-    ├── kma_image.rs        # KMA-M0: plan de secciones, copia, relocaciones y descriptor
-    ├── kma_tests.rs        # tests host del cargador KMA-M0
+    ├── kma/
+    │   ├── mod.rs          # KMA: constantes, contexto, descriptor y re-exports
+    │   ├── error.rs        # KmaLoadError/KmaManagerError y reports
+    │   ├── exports.rs      # keyring, exports congelados y DefaultExports
+    │   ├── quotas.rs       # KmaQuotas y KmaQuotaError
+    │   ├── registry.rs     # KmaRegistry: dependencias, refs, generaciones y cuotas
+    │   ├── stats.rs        # KmaStats, KmaEvent, KmaEventLog y logs
+    │   ├── loader.rs       # slots KMA, W^X, teardown de page tables y run one-shot
+    │   ├── manager.rs      # KmaManager: ciclo de vida persistente M3
+    │   └── tests/          # tests host de loader, registry, manager, cuotas, telemetría y fuzz
+    ├── kma_image.rs        # KMA: plan de secciones, copia, relocaciones y descriptor
     ├── error.rs            # KernelError, KernelResult y errno
     └── pe.rs               # parser PE/COFF para mapear la imagen UEFI
 ```
@@ -96,7 +107,8 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
 | `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
 | `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool de 31 pilas hijas (`CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES` de `kernel`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
-| `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks` y `TimerHook`. | **[TCB crítico]** El tick no está calibrado; el hook solo debe desalojar ring 3. |
+| `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks`, `TimerHook` y `monotonic_nanos`/`monotonic_duration` con fallback nominal (`NOMINAL_TICKS_PER_SEC = 100`). | **[TCB crítico]** `init` calibra el TSC (`clock::init`) con IF=0; el tick LAPIC sigue sin calibrar para scheduling y el hook solo debe desalojar ring 3. |
+| `src/arch/x86_64/clock.rs` | Reloj monótono TSC: `read_tsc` con `lfence`, `frequency_from_samples` puro, calibración contra PIT canal 2 (ventana de 10 ms) y `elapsed_nanos`/`elapsed_duration`. | **[TCB crítico]** Solo compila PIT/TSC en bare metal; host devuelve `None`/`Unsupported`. Rango aceptado 1 MHz..100 GHz; TSC asumido invariante y uniprocesador. |
 | `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id, ESR e ICR (`send_init`/`send_startup`). | **[TCB crítico]** Las IPIs usan destino físico y el bit de delivery-status con presupuesto; no hay x2APIC. |
 | `src/arch/x86_64/smp/{mod,trampoline}.rs` | Trampoline real-mode -> 32 -> 64 bits, selección de páginas bajas convencionales, stacks por AP, `make_low_page_executable`, `start_ap` (INIT-SIPI-SIPI) y contador `parked`. | **[TCB crítico]** El trampoline es una imagen de bytes con tests de host; la página baja se divide a 4K y solo las páginas de trampoline quedan RX. |
 | `src/arch/x86_64/port.rs` | `inb/inw/inl`, `outb/outw/outl` para I/O BAR legacy. | **[TCB crítico]** Instrucciones privilegiadas; el llamador debe elegir puertos del kernel. En host son no-op. |
@@ -126,8 +138,8 @@ paging core, frame allocator o FPU.
 | `src/time.rs` | `Duration`, `Instant`, `ClockSource` y `Timer`. | Solo tipos/contratos; el reloj real y el tick están en `arch/x86_64/timer` y `kernel`. |
 | `src/task.rs` | `TaskId`, `ThreadId`, `TaskState` (incluye `Stopped`), `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair y la entrega de `SIGSTOP`/`SIGCONT` viven en `kernel` y este trait no se usa allí. |
 | `src/console.rs` | Trait `Console`, `write_str` y `NullConsole`. | El driver serie concreto vive en `kernel`/`kernel-drivers`. |
-| `src/kma.rs` | Cargador KMA-M0: parsea con `repos/kernel-libs/kma`, mapea una ventana propia en el slot PML4 288, protege W^X, ejecuta `init`/`exit` y libera tablas y frames. | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Rechaza imports/dependencias y verifica firma Ed25519, keyring y revocación antes de mapear (M1); una ventana fija simplifica M0, pero no soporta SMP real ni descarga en caliente. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
-| `src/kma_image.rs` | Plan de páginas por sección, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/kernel-libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
+| `src/kma/` | Cargador KMA M0-M3: `mod.rs` (constantes/layout), `error.rs` (errores/reports), `exports.rs` (keyring/exports), `quotas.rs` (límites), `registry.rs` (dependencias/refcount/generaciones/cuotas), `stats.rs` (stats/eventos/log), `loader.rs` (slots de 1 GiB, W^X, teardown, `run` one-shot) y `manager.rs` (`KmaManager`: carga/descarga persistente, rollback e instrumentación). | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Verifica firma Ed25519/keyring/revocación e imports versionados antes de mapear. Cada módulo usa un slot de 1 GiB dentro del PML4 288; la descarga con refcount/quiescencia está probada en host con mocks, pero la quiescencia SMP real/TLB shootdown y el cableado de `KmaManager` en `kernel/src/kma.rs` siguen pendientes de hardware/SMP. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
+| `src/kma_image.rs` | Plan de páginas por sección con base configurable y cuota de páginas, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/kernel-libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
 | `src/error.rs` | `KernelError` y `KernelResult`; mapeo a `errno` de Linux. | Contrato de errores del TCB; `NotSupported` no debe ocultarse como éxito. |
 
 ## 3. Mapa de módulos y dependencias internas
@@ -138,7 +150,8 @@ lib.rs
 │   ├── gdt.rs / tss.rs / idt.rs -> sync
 │   ├── exceptions.rs -> fpu, gdt, idt, timer, syscall (dispatch_int80)
 │   ├── syscall.rs -> exceptions, fpu, gdt, tss, sync, cpu (halt)
-│   ├── timer.rs -> apic, exceptions, cpu, irq
+│   ├── timer.rs -> apic, exceptions, cpu, irq, clock, time
+│   ├── clock.rs -> time, port (PIT bare metal)
 │   ├── apic.rs -> (MMIO puro)
 │   ├── smp/mod.rs -> apic, gdt, idt, trampoline
 │   ├── smp/trampoline.rs -> paging, mem, frame, port
@@ -158,7 +171,8 @@ lib.rs
 ├── task.rs -> mem
 ├── time.rs -> (tipos)
 ├── console.rs -> (trait)
-├── kma.rs -> kma, paging, mem, user_space, frame, error
+├── kma/ -> kma (crate), kma_image, paging, mem, user_space, frame, error
+├── kma_image.rs -> kma (constantes/errores), mem
 ├── error.rs -> kernel-abi
 └── pe.rs -> (parser)
 ```
@@ -188,6 +202,7 @@ Reglas:
 | Nuevo acceso al framebuffer | `src/fb.rs` | Valida base/geometría/overflow, limita el rango con `with_mut` y no añadas otro `from_raw_parts_mut`; la consola F4.0 consume esta API. |
 | Nueva ventana MMIO | `src/mmio.rs` | Valida base/longitud, reclama el rango, mantén el puntero encapsulado y añade un test host con `test_buffer`; el mapeo real va por `MmioMapper` en `kernel`. |
 | Nueva arquitectura | `src/arch/<arch>/` | Implementa la misma fachada (`early_init`/`init`, GDT/TSS/IDT/IRQ/timer/syscall) sin filtrar tipos x86 al resto del kernel. |
+| Nueva fuente de reloj o calibración | `src/arch/x86_64/clock.rs` y `src/time.rs` | Mantén la conversión pura (ciclos, frecuencia, wrap) en `time.rs`, la calibración hardware en `clock.rs` y el fallback en `timer.rs`; añade tests host sin PIT/TSC reales. |
 | Nuevo test host | `#[cfg(test)] mod tests` del archivo | Sin instrucciones privilegiadas ni QEMU; usa mocks de `PageTableMemory`/`FrameSource`. |
 
 Checklist para tocar el TCB:
@@ -205,14 +220,20 @@ Checklist para tocar el TCB:
 ## 5. Dónde van los tests
 
 - **Tests unitarios de host**: dentro de cada archivo con
-  `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 163 tests. Por archivo: `paging` 21, `user_space` 19,
-  `syscall` 16, `smp` 13, `frame` 12, `fb` 12, `gdt`/`fpu`/`idt` 6 el primero y
-  `apic` 2, `exceptions`/`cpu`/`dma` 4 cada uno, `mmio` 8,
-  `pe`/`sync`/`tss`/`time` 3 cada uno, `arch/x86_64/mod`/`mem`/`port` 2 cada uno,
-  y `console`/`error`/`irq`/`task`/`timer` 1 cada uno; `kma` 9 (a fecha de
-  esta revisión).
-- **Smokes de guest**: en `kernel-tests` (boot, KMA-M0, timer/preempt, FPU,
+  `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
+  `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
+- **Cobertura actual**: 209 tests. Por archivo: `paging` 21, `user_space` 19,
+  `syscall` 16, `frame` 12, `fb` 12, `gdt` 5, `idt` 6, `clock` 3, `time` 6,
+  `smp` 13, `mmio` 8, `kma` 41 (loader 19, manager 5, quotas 2, registry 10,
+  telemetría 1, fuzz 4), `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno,
+  `apic`/`timer`/`ipi`/`msi`/`mod`/`percpu` 4 o menos y
+  `console`/`error`/`irq`/`task`/`mem`/`pe`/`sync`/`tss`/`port` 1-3 cada uno
+  (a fecha de esta revisión). `time` cubre conversiones de ciclos, saturación,
+  frecuencia y wrap; `clock` cubre muestras TSC puras, rechazo de muestras
+  vacías/implausibles y el comportamiento host sin calibración; `kma` cubre
+  además lifecycle M3, W^X/teardown con mocks, cuotas, telemetría y fuzzing
+  determinista de host.
+- **Smokes de guest**: en `kernel-tests` (boot, KMA-M0/M2, timer/preempt, FPU,
   señales, `mmap` file-backed con pins compartidos, job control, PTY, virtio,
   ext4 y overlay). Este repo no lanza QEMU.
 - Los tests de host no ejecutan `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni
@@ -253,8 +274,20 @@ Checklist para tocar el TCB:
 - `src/arch/x86_64/{exceptions,syscall,gdt,tss,idt}.rs` y `src/fpu.rs` son
   asm/TCB crítico: cualquier cambio requiere tests de host, smoke de QEMU y
   revisión de la checklist de seguridad.
+- `src/kma/` está dividido por responsabilidad (todos los archivos por debajo
+  del límite blando); `tests/` concentra los tests de host KMA. La descarga
+  segura de M3 está cubierta con mocks de page tables/frames; cualquier
+  cambio de slots, teardown o cuotas debe mantener `cargo test -p kernel-core`
+  y el smoke KMA sin ejecutar código de módulo en host.
 - El layout de `InterruptFrame` (22 `u64`) es contrato compartido con `kernel`;
   si cambia, actualiza `kernel` y los documentos de `docs/tecnica/` en el mismo
   bloque.
+- El reloj monótono (`arch/x86_64/clock.rs` + `timer::monotonic_*`) lee el TSC
+  con `IF=0` y cae al tick LAPIC nominal de 100 Hz si la calibración con PIT
+  falla. La entrada de syscall sigue sin `sti` (FMASK limpia IF); la
+  integración pendiente en `kernel` debe usar `arch::monotonic_nanos`/
+  `arch::monotonic_duration` para `CLOCK_MONOTONIC`/`CLOCK_REALTIME`, uptime y
+  timestamps en lugar de `timer::ticks()`. Los deadlines de scheduling y
+  `poll`/`timerfd` siguen en ticks LAPIC hasta calibrar también el tick.
 - La documentación de este archivo debe actualizarse en el mismo bloque que
   cree o mueva un módulo; si no, el bloque no está terminado.

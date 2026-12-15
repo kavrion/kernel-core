@@ -55,6 +55,37 @@ driver.
   entradas x2APIC se registran pero se filtran. Un fallo de arranque se registra
   como `kernel: ap timeout id=N` y no provoca pánico.
 
+## 2.2 arch/x86_64::clock (reloj monótono)
+
+`timer::ticks()` solo avanza cuando el CPU atiende el vector 32 con IF=1; un
+syscall, un `cli` largo o una copia grande con IF=0 congelan el contador. El
+reloj monótono usa el TSC (`rdtsc` precedido de `lfence`), legible con IF=0:
+
+- `read_tsc()`: lectura ordenada; en host devuelve 0.
+- `init()`: mide una ventana de 10 ms con el PIT canal 2 (modo 0, puertos
+  `0x42`/`0x43`/`0x61`) y deriva la frecuencia con `frequency_from_samples`.
+  Publica frecuencia y origen con atomics release/acquire; es idempotente y
+  tolera fallos (devuelve `ClockError` sin bloquear el arranque).
+- `frequency_from_samples(start, end, elapsed_nanos)`: valida muestra no vacía,
+  usa delta modular de 64 bits y acepta solo 1 MHz..100 GHz; rechaza
+  `InvalidSample`, `ImplausibleFrequency` y `CalibrationTimeout`.
+- `elapsed_nanos()` / `elapsed_duration()`: `None` si no hay calibración;
+  convierten con `time::cycles_to_nanos`/`cycles_to_duration` (división en
+  `u128` y saturación a `u64::MAX`).
+
+`timer::init` llama a `clock::init()` con las interrupciones todavía
+enmascaradas antes de programar el LAPIC periódico. `timer::monotonic_nanos()`
+y `timer::monotonic_duration()` usan el TSC calibrado y, si falla la
+calibración, caen a `ticks()` con `NOMINAL_TICKS_PER_SEC = 100` (debe seguir
+coincidiendo con `kernel::syscall::TIMER_TICKS_PER_SEC`). La fachada
+`arch::init_clock()`, `arch::monotonic_nanos()` y `arch::monotonic_duration()`
+expone el contrato a `kernel`.
+
+Límites: no hay comprobación CPUID de TSC invariante (se asume frecuencia
+constante durante la sesión), el reloj es de un solo CPU (los APs no comparten
+calibración) y el tick LAPIC usado para quanta/deadlines sigue nominal y sin
+calibrar.
+
 ## 3. fpu
 
 `fpu` guarda el estado x87/SSE por tarea con `FXSAVE`/`FXRSTOR` (sin AVX):
@@ -91,14 +122,19 @@ usuario provoca `#UD` en lugar de corromper el YMM.
 ## 4. sync
 
 `SpinLock<T>` usa `AtomicBool` + `UnsafeCell`; `lock()` devuelve un guard RAII.
-No es justo y no soporta PI: suficiente para F0/F1. `Once` para inicialización
-única.
+No es justo, no soporta PI y no enmascara IRQs. Mientras la entrada de syscall
+mantiene IF=0 (ver §10), los handlers que pueden interrumpir una sección
+crítica no deben tomar locks compartidos; el timer en ring 0 solo suma tick y
+envía EOI. Cualquier cambio hacia IF=1 en syscalls exige auditar antes todos
+los locks y el hook de salida. `Once` para inicialización única.
 
 ## 5. irq
 
 `IrqGuard` desactiva interrupciones y las restaura al salir. En host es no-op;
 en `target_os = "none"` usa `cli/sti`. `InterruptController` lo implementan
-LAPIC/IOAPIC (x86) y GIC (ARM futuro).
+LAPIC/IOAPIC (x86) y GIC (ARM futuro). `wait_ticks` en `timer` habilita IF=1
+sin restaurar el estado previo; quien necesite conservar el IF debe usar
+`IrqGuard`/`restore` alrededor.
 
 ## 6. cpu
 
@@ -113,6 +149,12 @@ Vocabulario compartido: `Task`, `Context`, `TaskState`, `Scheduler`;
 hasta `SIGCONT` o `SIGKILL`), `Zombie` y `Dead`; `is_runnable` solo acepta
 `Runnable`/`Running`. La política (CFS/EEVDF) y la entrega de la señal viven en
 `kernel`.
+
+`time` aporta además funciones puras usadas por el reloj: `cycles_to_duration`,
+`cycles_to_nanos`, `elapsed_cycles` (resta modular de 64 bits),
+`frequency_from_cycles` y `ExtendedCounter` (extiende un contador que se
+envuelve). `Instant::wrapping_duration_since` aplica la misma resta modular a
+dos instantes. Las conversiones saturan a `u64::MAX` nanosegundos.
 
 ## 8. pe, console y error
 
@@ -160,6 +202,14 @@ pops, `add rsp, 16` e `iretq`. El dispatcher:
 otro proceso `Runnable` y devuelve su contexto para que `isr_common` lo restaure
 con `iretq`; solo actúa si el frame es de ring 3. La IRQ no hace `swapgs` (solo usa el frame) y los vectores de
 excepción desde ring 3 cambian a la pila `TSS.RSP0`.
+
+En una entrada desde ring 0 (por ejemplo, la IRQ 32 dentro de un syscall si se
+habilitara IF) el CPU solo empuja RIP/CS/RFLAGS: los slots `rsp`/`ss` del
+frame de 22 palabras no existen en memoria. `exception_dispatch` solo lee
+`vector` y `cs` para frames ring 0, e `isr_common` usa `iretq` de ring 0 (que
+no restaura rsp/ss), por lo que el stub es correcto; el hook de proceso solo
+se ejecuta para `cs & 3 == 3` y el timer ring 0 se limita a incrementar
+`TICKS` y enviar EOI.
 
 ## 10. arch/x86_64::syscall
 
@@ -241,6 +291,54 @@ APIs seguras para que `kernel` no use `unsafe`:
   pool como respaldo de la entrada temprana.
 
 `dispatch_int80` no ejecuta el hook: el retorno por `iretq` no cambia.
+
+### Interrupciones (IF) y auditoría del entry
+
+`FMASK = 0x257fd5` limpia IF (además de TF, DF, IOPL, NT, RF, AC e ID) en cada
+`syscall`; el stub no ejecuta `sti` en ningún punto. Todo el dispatcher, el
+handler y el hook de salida corren con IF=0, y el único cambio a IF=1 ocurre
+en el retorno a ring 3 (`iretq` carga RFLAGS de usuario) o en caminos
+explícitos como `wait_ticks`/idle.
+
+Por qué un `sti` "a ciegas" en el entry puede romper el manager:
+
+- Antes de `swapgs` + `mov rsp, gs:[8]` el CPU está en CPL0 pero conserva RSP
+  de usuario y GS de usuario. Una interrupción en ese hueco no cambia de pila
+  (mismo privilegio) y ejecuta `isr_common`/`timer::on_timer` sobre la pila de
+  usuario, pisando su red zone/stack y pudiendo provocar `#PF` en ring 0
+  (halt). Si ocurre antes de `swapgs`, `gs:[0]`/`gs:[8]` son además la base 0
+  de usuario.
+- Con IF=1 tras cambiar a pila de kernel, una IRQ 32 en ring 0 es
+  estructuralmente soportada (frame de 22 palabras con `rsp`/`ss` ausentes,
+  `isr_common` usa `fpu_kernel_scratch` e `iretq` ring 0), pero abre ventanas
+  de interrupción dentro de cualquier sección crítica con `SpinLock`, que no
+  enmascara IRQs ni es reentrante. Hoy el timer ring 0 no toma locks, pero los
+  handlers MSI/IPI y el scheduler asumen implícitamente IF=0.
+- El hook de salida (`on_syscall_exit`) reescribe el frame vivo, cambia CR3,
+  `TSS.RSP0` y `GS:8`, y llama a `fpu::restore` como último paso antes de
+  `iretq`; con IF=1 una IRQ puede caer entre esas transiciones o después de
+  restaurar el FPU de usuario (el stub ring 0 guardaría ese estado en
+  `fpu_kernel_scratch` y lo restauraría, pero el contrato de "último paso" y
+  `CURRENT_FRAME` queda frágil). Además `wait_ticks` deja IF=1 al salir y
+  algunos call sites no lo restauran.
+
+Mientras no se auditen y conviertan locks, hooks y caminos de idle a un modelo
+irq-safe (y se valide en QEMU release F6), el entry mantiene IF=0 y el reloj
+monótono se corrige con el TSC calibrado (§2.2), que no depende de que el CPU
+atienda interrupciones.
+
+### Reloj monótono en syscalls
+
+`timer::monotonic_nanos()` y `timer::monotonic_duration()` son la fuente
+recomendada para `CLOCK_MONOTONIC`, `CLOCK_MONOTONIC_RAW`, `CLOCK_BOOTTIME`,
+`CLOCK_REALTIME` (epoch + duración), `gettimeofday`/`time`, `sysinfo` y
+timestamps; se leen con IF=0. `kernel` todavía calcula esos valores con
+`timer::ticks()` y la constante nominal de 100 Hz, así que la integración
+pendiente debe consumir `arch::monotonic_nanos()`/`arch::monotonic_duration()`
+o los equivalentes de `timer`. El `TimerHook`/scheduler y los deadlines que
+usan `timer::ticks()` (quantum, `poll`, `timerfd`, alarmas) conservan su
+semántica actual en ticks LAPIC; migrarlos exigiría escalar con la frecuencia
+calibrada o pasar esos deadlines a nanosegundos.
 
 Limitaciones de este bloque:
 

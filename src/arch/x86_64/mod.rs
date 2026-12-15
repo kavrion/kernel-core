@@ -6,6 +6,7 @@
 //! the descriptor/layout logic and never execute those instructions.
 
 pub mod apic;
+pub mod clock;
 pub mod exceptions;
 pub mod gdt;
 pub mod idt;

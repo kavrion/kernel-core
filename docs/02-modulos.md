@@ -3,7 +3,7 @@
 | Módulo | Responsabilidad |
 |---|---|
 | `arch` | fachada de arquitectura: `early_init`/`init` y constantes (x86_64 por ahora) |
-| `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
+| `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, reloj monótono TSC (`clock`), port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
 | `paging` | builder de page tables 4 niveles, identity/direct map, bit software `SOFTWARE_SHARED` y compatibilidad de la ventana baja |
 | `user_space` | región alta de 256 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
 | `frame` | frame allocator bitmap con hint next-fit, runs contiguos y contadores de doble liberación |
@@ -18,7 +18,7 @@
 | `task` | `Task`, `Context`, `TaskState` (incluye `Stopped`), `Scheduler` trait |
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
 | `console` | trait `Console` y consola nula |
-| `kma` | cargador KMA-M0: ventana propia en el slot PML4 288, W^X, `init`/`exit` y liberación; `kma_image` planifica secciones, aplica relocaciones locales y valida `kma_module` |
+| `kma` | cargador KMA: `run` one-shot y `KmaManager` M3 con slots de 1 GiB en el slot PML4 288, W^X, `init`/`exit`, descarga con refcount/quiescencia, cuotas, stats/eventos, rollback y teardown de frames; `kma_image` planifica secciones con base y cuota, aplica relocaciones y valida `kma_module` |
 | `error` | `KernelError` y mapeo a `errno` |
 | `pe` | parser mínimo de cabeceras y secciones PE/COFF para mapear la imagen UEFI con W^X |
 
