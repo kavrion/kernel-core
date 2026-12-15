@@ -43,8 +43,9 @@ MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
 con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
 `0xF0`/`0xF1` comparten stub y despacho.
 
-Tests de host: **185 en este crate** (13 de `smp`, 8 de `mmio`, KMA-M1/M2,
-`percpu`/IPI y MSI). Los smokes de QEMU/OVMF viven en `kernel-tests`.
+Tests de host: **192 en este crate** (13 de `smp`, 8 de `mmio`, KMA-M1/M2,
+`percpu`/IPI, MSI, y conversiones/calibración del reloj monótono). Los smokes
+de QEMU/OVMF viven en `kernel-tests`.
 
 ## Build
 

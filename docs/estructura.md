@@ -41,7 +41,8 @@ kernel-core/
     │   ├── idt.rs          # IDT de 256 entradas
     │   ├── exceptions.rs   # stubs, InterruptFrame y dispatcher
     │   ├── syscall.rs      # entrada syscall/int 0x80, frame y hooks
-    │   ├── timer.rs        # LAPIC timer, vector 32 y tick
+    │   ├── timer.rs        # LAPIC timer, vector 32, tick y reloj monótono
+    │   ├── clock.rs        # TSC calibrado con PIT: frecuencia y tiempo monótono
     │   ├── apic.rs         # MMIO del LAPIC, ICR e IPIs
     │   ├── smp/
     │   │   ├── mod.rs      # parking, stacks, IPIs y ap_entry
@@ -96,7 +97,8 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
 | `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
 | `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool de 31 pilas hijas (`CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES` de `kernel`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
-| `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks` y `TimerHook`. | **[TCB crítico]** El tick no está calibrado; el hook solo debe desalojar ring 3. |
+| `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks`, `TimerHook` y `monotonic_nanos`/`monotonic_duration` con fallback nominal (`NOMINAL_TICKS_PER_SEC = 100`). | **[TCB crítico]** `init` calibra el TSC (`clock::init`) con IF=0; el tick LAPIC sigue sin calibrar para scheduling y el hook solo debe desalojar ring 3. |
+| `src/arch/x86_64/clock.rs` | Reloj monótono TSC: `read_tsc` con `lfence`, `frequency_from_samples` puro, calibración contra PIT canal 2 (ventana de 10 ms) y `elapsed_nanos`/`elapsed_duration`. | **[TCB crítico]** Solo compila PIT/TSC en bare metal; host devuelve `None`/`Unsupported`. Rango aceptado 1 MHz..100 GHz; TSC asumido invariante y uniprocesador. |
 | `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id, ESR e ICR (`send_init`/`send_startup`). | **[TCB crítico]** Las IPIs usan destino físico y el bit de delivery-status con presupuesto; no hay x2APIC. |
 | `src/arch/x86_64/smp/{mod,trampoline}.rs` | Trampoline real-mode -> 32 -> 64 bits, selección de páginas bajas convencionales, stacks por AP, `make_low_page_executable`, `start_ap` (INIT-SIPI-SIPI) y contador `parked`. | **[TCB crítico]** El trampoline es una imagen de bytes con tests de host; la página baja se divide a 4K y solo las páginas de trampoline quedan RX. |
 | `src/arch/x86_64/port.rs` | `inb/inw/inl`, `outb/outw/outl` para I/O BAR legacy. | **[TCB crítico]** Instrucciones privilegiadas; el llamador debe elegir puertos del kernel. En host son no-op. |
@@ -138,7 +140,8 @@ lib.rs
 │   ├── gdt.rs / tss.rs / idt.rs -> sync
 │   ├── exceptions.rs -> fpu, gdt, idt, timer, syscall (dispatch_int80)
 │   ├── syscall.rs -> exceptions, fpu, gdt, tss, sync, cpu (halt)
-│   ├── timer.rs -> apic, exceptions, cpu, irq
+│   ├── timer.rs -> apic, exceptions, cpu, irq, clock, time
+│   ├── clock.rs -> time, port (PIT bare metal)
 │   ├── apic.rs -> (MMIO puro)
 │   ├── smp/mod.rs -> apic, gdt, idt, trampoline
 │   ├── smp/trampoline.rs -> paging, mem, frame, port
@@ -188,6 +191,7 @@ Reglas:
 | Nuevo acceso al framebuffer | `src/fb.rs` | Valida base/geometría/overflow, limita el rango con `with_mut` y no añadas otro `from_raw_parts_mut`; la consola F4.0 consume esta API. |
 | Nueva ventana MMIO | `src/mmio.rs` | Valida base/longitud, reclama el rango, mantén el puntero encapsulado y añade un test host con `test_buffer`; el mapeo real va por `MmioMapper` en `kernel`. |
 | Nueva arquitectura | `src/arch/<arch>/` | Implementa la misma fachada (`early_init`/`init`, GDT/TSS/IDT/IRQ/timer/syscall) sin filtrar tipos x86 al resto del kernel. |
+| Nueva fuente de reloj o calibración | `src/arch/x86_64/clock.rs` y `src/time.rs` | Mantén la conversión pura (ciclos, frecuencia, wrap) en `time.rs`, la calibración hardware en `clock.rs` y el fallback en `timer.rs`; añade tests host sin PIT/TSC reales. |
 | Nuevo test host | `#[cfg(test)] mod tests` del archivo | Sin instrucciones privilegiadas ni QEMU; usa mocks de `PageTableMemory`/`FrameSource`. |
 
 Checklist para tocar el TCB:
@@ -206,12 +210,14 @@ Checklist para tocar el TCB:
 
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests`. Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 163 tests. Por archivo: `paging` 21, `user_space` 19,
-  `syscall` 16, `smp` 13, `frame` 12, `fb` 12, `gdt`/`fpu`/`idt` 6 el primero y
-  `apic` 2, `exceptions`/`cpu`/`dma` 4 cada uno, `mmio` 8,
-  `pe`/`sync`/`tss`/`time` 3 cada uno, `arch/x86_64/mod`/`mem`/`port` 2 cada uno,
-  y `console`/`error`/`irq`/`task`/`timer` 1 cada uno; `kma` 9 (a fecha de
-  esta revisión).
+- **Cobertura actual**: 192 tests. Por archivo: `paging` 21, `user_space` 19,
+  `syscall` 16, `frame` 12, `fb` 12, `gdt` 5, `idt` 6, `clock` 3, `time` 6,
+  `smp` 13, `mmio` 8, `kma` 24, `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno,
+  `apic`/`timer`/`ipi`/`msi`/`mod`/`percpu` 4 o menos y
+  `console`/`error`/`irq`/`task`/`mem`/`pe`/`sync`/`tss`/`port` 1-3 cada uno
+  (a fecha de esta revisión). `time` cubre conversiones de ciclos, saturación,
+  frecuencia y wrap; `clock` cubre muestras TSC puras, rechazo de muestras
+  vacías/implausibles y el comportamiento host sin calibración.
 - **Smokes de guest**: en `kernel-tests` (boot, KMA-M0, timer/preempt, FPU,
   señales, `mmap` file-backed con pins compartidos, job control, PTY, virtio,
   ext4 y overlay). Este repo no lanza QEMU.
@@ -256,5 +262,12 @@ Checklist para tocar el TCB:
 - El layout de `InterruptFrame` (22 `u64`) es contrato compartido con `kernel`;
   si cambia, actualiza `kernel` y los documentos de `docs/tecnica/` en el mismo
   bloque.
+- El reloj monótono (`arch/x86_64/clock.rs` + `timer::monotonic_*`) lee el TSC
+  con `IF=0` y cae al tick LAPIC nominal de 100 Hz si la calibración con PIT
+  falla. La entrada de syscall sigue sin `sti` (FMASK limpia IF); la
+  integración pendiente en `kernel` debe usar `arch::monotonic_nanos`/
+  `arch::monotonic_duration` para `CLOCK_MONOTONIC`/`CLOCK_REALTIME`, uptime y
+  timestamps en lugar de `timer::ticks()`. Los deadlines de scheduling y
+  `poll`/`timerfd` siguen en ticks LAPIC hasta calibrar también el tick.
 - La documentación de este archivo debe actualizarse en el mismo bloque que
   cree o mueva un módulo; si no, el bloque no está terminado.

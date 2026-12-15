@@ -74,6 +74,10 @@ pub fn disable_interrupts() -> crate::irq::InterruptState {
 }
 
 /// Initialize the LAPIC timer from the ACPI MADT base address.
+///
+/// Also calibrates the free-running TSC against PIT channel 2 while interrupts
+/// are masked; calibration failure is non-fatal and leaves the nominal tick
+/// fallback active.
 pub fn init_timer(local_apic_base: u32) -> Result<(), x86_64::timer::TimerError> {
     x86_64::timer::init(local_apic_base)
 }
@@ -81,4 +85,24 @@ pub fn init_timer(local_apic_base: u32) -> Result<(), x86_64::timer::TimerError>
 /// Wait for `count` timer ticks with interrupts enabled.
 pub fn wait_ticks(count: u64) {
     x86_64::timer::wait_ticks(count)
+}
+
+/// Calibrate the monotonic TSC clock if it is not calibrated yet.
+pub fn init_clock() -> Result<u64, x86_64::clock::ClockError> {
+    x86_64::clock::init()
+}
+
+/// Monotonic time since clock initialization at boot as a
+/// [`Duration`](crate::time::Duration).
+///
+/// Uses the calibrated TSC when available and falls back to the nominal LAPIC
+/// tick rate otherwise. Readable with interrupts masked (`IF=0`).
+pub fn monotonic_duration() -> crate::time::Duration {
+    x86_64::timer::monotonic_duration()
+}
+
+/// Monotonic nanoseconds since clock initialization at boot, readable with
+/// interrupts masked (`IF=0`).
+pub fn monotonic_nanos() -> u64 {
+    x86_64::timer::monotonic_nanos()
 }

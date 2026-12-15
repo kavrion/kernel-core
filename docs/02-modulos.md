@@ -3,7 +3,7 @@
 | Módulo | Responsabilidad |
 |---|---|
 | `arch` | fachada de arquitectura: `early_init`/`init` y constantes (x86_64 por ahora) |
-| `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
+| `arch/x86_64` | GDT, TSS, IDT, excepciones, LAPIC/timer, reloj monótono TSC (`clock`), port I/O, entrada a ring 3 y entry de syscalls (`syscall` con retorno por `iretq` e `int 0x80`) |
 | `paging` | builder de page tables 4 niveles, identity/direct map, bit software `SOFTWARE_SHARED` y compatibilidad de la ventana baja |
 | `user_space` | región alta de 256 MiB, clone/clear/destroy de address spaces, validación PTE, mprotect/munmap y ownership de páginas compartidas |
 | `frame` | frame allocator bitmap con hint next-fit, runs contiguos y contadores de doble liberación |

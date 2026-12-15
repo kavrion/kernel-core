@@ -96,11 +96,12 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 
 | Módulo | Archivo(s) | Responsabilidad | API pública | Tests |
 |---|---|---|---|---|
-| Fachada de arquitectura | [`../src/arch.rs`](../src/arch.rs) | `early_init`/`init`, entrada de syscall, hooks, timer e interrupciones. | `early_init`, `init`, `init_syscall`, `set_syscall_handler`, `set_syscall_exit_hook`, `set_timer_hook`, `init_timer`, `wait_ticks` | 0 |
+| Fachada de arquitectura | [`../src/arch.rs`](../src/arch.rs) | `early_init`/`init`, entrada de syscall, hooks, timer, reloj monótono e interrupciones. | `early_init`, `init`, `init_syscall`, `set_syscall_handler`, `set_syscall_exit_hook`, `set_timer_hook`, `init_timer`, `wait_ticks`, `init_clock`, `monotonic_duration`, `monotonic_nanos` | 0 |
 | x86_64 base | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs), `gdt.rs`, `tss.rs`, `idt.rs` | GDT/TSS/IDT, selectores, `RSP0`, IST1 y orden de init. | `GdtTable`, `IdtTable`, `Tss`, `set_rsp0`, `set_ist1`, `init`, constantes de selectores | 15 (mod 2, GDT 5, TSS 3, IDT 5) |
 | Excepciones | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs) | Stubs 0..=31, frame de 22 `u64`, dispatcher y hook de page fault. | `InterruptFrame`, `exception_name`, `has_error_code`, `set_page_fault_hook` | 4 |
 | Syscall entry | [`../src/arch/x86_64/syscall.rs`](../src/arch/x86_64/syscall.rs) | `syscall`/`iretq`, `int 0x80`, MSRs, área GS, pilas y helpers de frame. | `SyscallHandler`, `SyscallExitHook`, `SyscallFrame`, `init`, `set_handler`, `set_exit_hook`, `read_frame`, `write_frame`, `reset_frame_for_exec` | 16 |
-| Timer y APIC | [`../src/arch/x86_64/timer.rs`](../src/arch/x86_64/timer.rs), `apic.rs` | LAPIC periódico, vector 32, EOI, tick, `TimerHook` e IPIs (ICR/ESR). | `init`, `ticks`, `wait_ticks`, `set_timer_hook`, `LocalApic` | 3 |
+| Timer y APIC | [`../src/arch/x86_64/timer.rs`](../src/arch/x86_64/timer.rs), `apic.rs` | LAPIC periódico, vector 32, EOI, tick, `TimerHook`, IPIs (ICR/ESR) y monotónico con fallback nominal. | `init`, `ticks`, `wait_ticks`, `set_timer_hook`, `monotonic_nanos`, `monotonic_duration`, `LocalApic` | 4 |
+| Reloj monótono TSC | [`../src/arch/x86_64/clock.rs`](../src/arch/x86_64/clock.rs) | Calibración TSC con PIT canal 2 (IF=0), frecuencia validada 1 MHz..100 GHz y conversión de ciclos con wrap. | `read_tsc`, `frequency_from_samples`, `init`, `frequency_hz`, `is_calibrated`, `elapsed_nanos`, `elapsed_duration`, `ClockError` | 3 |
 | Parking SMP | [`../src/arch/x86_64/smp/mod.rs`](../src/arch/x86_64/smp/mod.rs), [`trampoline.rs`](../src/arch/x86_64/smp/trampoline.rs) | Trampoline real-mode/protected/long, páginas bajas, stacks y `INIT`-`SIPI`-`SIPI`; `ap_entry` carga GDT/IDT y halta. | `LowTrampolinePages`, `install`, `make_low_page_executable`, `start_ap`, `filter_ap_ids`, `wait_parked`, `parked_count`, `MAX_APS` | 13 |
 | Port I/O y ring 3 | [`../src/arch/x86_64/port.rs`](../src/arch/x86_64/port.rs), `user.rs` | `in`/`out` para legacy y entrada a ring 3. | `inb`/`inw`/`inl`, `outb`/`outw`/`outl`, `unsafe user::enter` | 2 |
 | Paging | [`../src/paging.rs`](../src/paging.rs) | Builder de 4 niveles, identidad/direct map, ventana baja, `SOFTWARE_SHARED` y traits de memoria. | `PageTableEntry` (`SOFTWARE_SHARED`, `is_shared`), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory` | 21 |
@@ -114,12 +115,12 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Memoria | [`../src/mem.rs`](../src/mem.rs) | Vocabulario de direcciones, frames, páginas, flags (incluido `SHARED`) y traits. | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (`SHARED`), `FrameAllocator`, `AddressSpace` | 2 |
 | MMIO | [`../src/mmio.rs`](../src/mmio.rs) | Ventanas MMIO validadas, claim físico único, acceso volátil y seam `MmioMapper`. | `MmioRegion` (`map`, `map_with_flags`, `read_*`, `write_*`, `read_slice`, `write_slice`), `MmioAccess`, `MmioMapper`, `MAX_MMIO_CLAIMS` | 8 |
 | Sincronización | [`../src/sync.rs`](../src/sync.rs) | `SpinLock` y `Once`. | `SpinLock`, `SpinLockGuard`, `Once` | 3 |
-| Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración e instante. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer` | 3 |
+| Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración, instante y conversiones de ciclos/frecuencia con wrap. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer`, `cycles_to_duration`, `cycles_to_nanos`, `elapsed_cycles`, `frequency_from_cycles`, `ExtendedCounter` | 7 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
 | KMA-M1 | [`../src/kma.rs`](../src/kma.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma_tests.rs`](../src/kma_tests.rs) | Cargador M0 + firma Ed25519/keyring/revocación: ventana propia en el slot PML4 288, plan de secciones, relocaciones locales, W^X, `kma_module`, `init`/`exit` y liberación. | `KMA_IMAGE_BASE`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaRun`, `KmaKeyring`, `run`, `run_with_keyring` | 13 |
 
-Total: **163 tests de host**. La tabla resume responsabilidades; el detalle de
+Total: **192 tests de host**. La tabla resume responsabilidades; el detalle de
 firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
 `tecnica/03-cpu-irq-fpu-syscall.md` y `tecnica/05-kma-m0.md` (índice en
 `tecnica.md`).
@@ -198,7 +199,7 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (185) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
+| Host (192) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry y cargador KMA-M0. | `cargo test -p kernel-core --offline` |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 

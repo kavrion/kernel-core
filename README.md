@@ -5,7 +5,8 @@ pequeño y auditable; `kernel` conserva algunos wrappers de init/userland como
 deuda documentada con `// SAFETY:`.
 
 Estado: F0 completo; F1 y F2 sobre esa base; F2.1 cerrado en `kernel` con page
-cache compartida y job control de PTY; KMA-M0 implementado. 163 tests de host.
+cache compartida y job control de PTY; KMA-M0 implementado; reloj monótono TSC
+calibrado con PIT (IF=0). 192 tests de host.
 
 | Página | Contenido |
 |---|---|

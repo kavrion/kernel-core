@@ -11,7 +11,12 @@ Volver al [índice](../tecnica.md).
    `FMASK`/`EFER.SCE`); después de GDT/TSS.
 3. `cpu::CpuFeatures::detect()`: hoy es un placeholder; la detección real de
    NX/SMEP/SMAP con CPUID está pendiente.
-4. `sync`/`time`: relojes y locks.
+4. `sync`/`time`: relojes y locks. Al llamar `arch::init_timer` (en `kernel`,
+   antes de habilitar IRQs), `timer::init` calibra el TSC contra el PIT canal 2
+   con IF=0 (`clock::init`) y publica `timer::monotonic_nanos`/
+   `monotonic_duration`; si la calibración falla, el fallback nominal de
+   100 Hz mantiene el contrato. `arch::init_clock()` permite recalibrar de
+   forma idempotente.
 5. `mem`: allocator físico y direct map.
 6. `irq`: controlador de interrupciones.
 7. `task`: scheduler (en kernel).
@@ -44,11 +49,13 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **163 tests de host en este crate**: tipos, flags, page tables con mocks,
-  frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, frame
-  de interrupción, syscall entry, address spaces, ownership de páginas
-  compartidas y cargador KMA-M0 sin ejecutar instrucciones privilegiadas.
-  `user_space` aporta 19, `paging` 21, `syscall` 16, `fb` 12, `mmio` 8 y `kma` 9.
+- **192 tests de host en este crate**: tipos, flags, page tables con mocks,
+  frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, reloj
+  monótono (conversiones de ciclos, saturación, frecuencia, wrap y muestras TSC
+  puras), frame de interrupción, syscall entry, address spaces, ownership de
+  páginas compartidas y cargador KMA-M0 sin ejecutar instrucciones
+  privilegiadas. `user_space` aporta 19, `paging` 21, `syscall` 16, `fb` 12,
+  `mmio` 8, `kma` 24 y `time`/`clock`/`timer` 11 entre los tres.
 - Smokes de guest en QEMU/OVMF (`kernel-tests`) para `hlt`/`cli`/CR3, timer,
   preempción, FPU, señales, `mmap` file-backed con pins compartidos, job
   control, PTY y KMA-M0 (`kma-smoke.py`). Este repo no ejecuta QEMU.
@@ -67,7 +74,10 @@ Volver al [índice](../tecnica.md).
    añadir IPIs y TLB shootdown.
 5. KMA-M1: verificador Ed25519, keyring, imports versionados y descarga en
    caliente con refcount/quiescencia.
-5. IOAPIC/MSI, calibración del tick y prioridades de preempción.
+5. IOAPIC/MSI, calibración del tick LAPIC para scheduling/deadlines y
+   prioridades de preempción; el reloj monótono ya usa TSC calibrado con PIT
+   (`clock.rs`), pero `kernel` debe adoptar `arch::monotonic_*` en sus syscalls
+   de tiempo/uptime/timestamps.
 6. XSAVE/AVX cuando el soporte de FPU por tarea se amplíe.
 7. Invalidación/unmap atómico de pins para que tmpfs pueda compartir páginas;
    hoy solo los inodos inmutables son `cache_sharable`.
