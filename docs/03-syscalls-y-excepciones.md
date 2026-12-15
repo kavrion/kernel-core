@@ -62,8 +62,12 @@ Para que `kernel` no necesite `unsafe`, el módulo expone además:
   `false` sin tocar el frame si algo falla.
 - `frame_size()`, `stack_top()`, `set_kernel_stack(top)`,
   `kernel_stack_top()`, `child_stack_top(index)` y `CHILD_STACK_*`: tamaño del
-  frame (176 bytes) y pilas de kernel (estática y pool de hijos). El frame ya
-  no se copia a la pila hija; se guarda por valor en la tabla de procesos.
+  frame (176 bytes) y pilas de kernel (estática de 16 KiB para el slot 0 y pool
+  de 31 pilas hijas de 16 KiB para los slots 1..=31;
+  `CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES = 32` de
+  `kernel`). El frame ya no se copia a la pila hija; se guarda por valor en la
+  tabla de procesos. El scheduler de `kernel` da a los 32 slots pilas propias
+  de 128 KiB en el heap y usa este pool estático solo como respaldo temprano.
 
 `arch::set_syscall_exit_hook`, `arch::set_timer_hook`,
 `arch::syscall_stack_top` y `arch::set_kernel_stack` son los wrappers públicos.

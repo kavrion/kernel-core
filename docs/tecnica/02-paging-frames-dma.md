@@ -225,7 +225,11 @@ bare metal, los zeroa a través de la identidad. `phys()`, `len()` y `frame()`
 describen el rango para un descriptor de virtqueue. `as_slice`/`as_mut_slice`
 dan acceso directo y `read_*`/`write_*`/`copy_*`/`read_bytes`/`write_bytes`
 leen y escriben con volatile y fences `SeqCst`, con bounds checks (incluido
-`checked_add`) y `None` fuera de rango. El device puede escribir en cualquier
+`checked_add`) y `None` fuera de rango. Excepción de rendimiento: la ruta
+alineada de `read_u16` (índice `used.idx` de un anillo virtio) hace una única
+carga `volatile` de 16 bits sin fences por iteración; el llamador debe emitir
+un fence de acquire/`SeqCst` cuando observe el cambio o al salir del bucle de
+polling, y conserva la carga alineada para evitar el tear. El device puede escribir en cualquier
 momento: el llamador debe quiescerlo antes de compartir un slice. Los buffers
 son `Copy` (los handles se copian a descriptores), así que las copias aliasan
 la misma memoria física. No hay `Drop`: los frames se filtran hasta que exista
@@ -353,6 +357,10 @@ Glue pendiente en `kernel`:
 Los índices que el dispositivo actualiza con un store de su ancho deben leerse
 con una única carga alineada, no byte a byte: un tear entre dos bytes puede
 desincronizar el driver. `DmaBuffer::read_u16` usa una carga `volatile` de 16
-bits con fences `SeqCst` cuando la dirección está alineada y conserva el camino
-byte a byte solo para offsets impares. El bug de `used.idx` de virtio-blk que
-producía EIO intermitente bajo carga se corrigió con esta regla.
+bits cuando la dirección está alineada y conserva el camino byte a byte con
+fences solo para offsets impares. La ruta alineada no emite `mfence` en cada
+lectura: los bucles de polling (virtio-blk, rng, net, 9p y gpu/input) ejecutan
+`fence(SeqCst)` al observar el índice nuevo o al terminar el bucle, de modo que
+la espera no consume dos `mfence` por vuelta. El bug de `used.idx` de
+virtio-blk que producía EIO intermitente bajo carga se corrigió con la carga
+alineada.

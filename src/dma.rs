@@ -133,19 +133,22 @@ impl DmaBuffer {
     /// writing it cannot tear the read into a mix of the old and new values.
     /// The virtio used-ring index is polled this way: two byte loads could
     /// observe the old low byte with the new high byte and desynchronize the
-    /// driver from the device. Unaligned offsets fall back to two byte loads.
+    /// driver from the device. The hot aligned path deliberately issues no
+    /// fence per poll: callers must order the observation with an
+    /// acquire/SeqCst fence only after they see the index change (or after the
+    /// polling loop), keeping millions of idle iterations free of `mfence`.
+    /// Unaligned offsets fall back to two volatile byte loads with fences.
     pub fn read_u16(&self, offset: usize) -> Option<u16> {
         let end = offset.checked_add(2)?;
         if end > self.len {
             return None;
         }
         if (self.base() as usize + offset).is_multiple_of(core::mem::align_of::<u16>()) {
-            fence(Ordering::SeqCst);
             // SAFETY: the bounds check above keeps the two-byte range inside
             // the buffer, the address is aligned for `u16`, and the identity
-            // map backs the buffer with valid RAM.
+            // map backs the buffer with valid RAM. The volatile load is not
+            // split by the compiler and cannot tear an aligned 16-bit store.
             let value = unsafe { core::ptr::read_volatile(self.base().add(offset).cast::<u16>()) };
-            fence(Ordering::SeqCst);
             return Some(u16::from_le(value));
         }
         let mut bytes = [0u8; 2];
