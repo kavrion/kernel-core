@@ -77,18 +77,19 @@ Para procesos con address spaces separados, la API pública vive en
 
 ```text
 USER_BASE..USER_LIMIT              ventana baja 0x0040_0000..0x0080_0000
-USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+256 MiB
+USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+1 GiB
 ```
 
 La ventana baja conserva el alias de identidad sobre los frames 4-8 MiB. La
-región alta empieza en 64 GiB, mide 256 MiB (`USER_HIGH_LIMIT` = 64 GiB +
-256 MiB), es VA puro, sin hojas supervisoras, y se mapea en PML4 0 / PDPT 64.
-Las tablas de kernel (identidad, direct map, imagen) se comparten; solo son
-privadas las tablas de usuario.
+región alta empieza en 64 GiB, mide 1 GiB (`USER_HIGH_LIMIT` = 64 GiB +
+1 GiB), es VA puro, sin hojas supervisoras, y se mapea en PML4 0 / PDPT 64.
+Cabe en un único slot PDPT y las tablas se asignan bajo demanda (como máximo
+512 PD y 512 PT si se toca todo el GiB). Las tablas de kernel (identidad,
+direct map, imagen) se comparten; solo son privadas las tablas de usuario.
 
 ```rust
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-pub const USER_HIGH_SIZE: u64 = 256 * 1024 * 1024;
+pub const USER_HIGH_SIZE: u64 = 1024 * 1024 * 1024;
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 pub enum UserAccess { Read, Write }

@@ -27,7 +27,7 @@ su frame.
 |---|---|---|
 | Baja (`USER_BASE..USER_LIMIT`) | con `USER` | datos del proceso; se copian, protegen y liberan con el address space |
 | Baja | sin `USER` (supervisora) | alias de kernel compartido; nunca se copia, limpia ni libera |
-| Alta (`USER_HIGH_BASE..+256 MiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
+| Alta (`USER_HIGH_BASE..+1 GiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
 | Alta | con `SOFTWARE_SHARED` | página del page cache; se comparte por dirección y no se libera aquí |
 
 Consecuencias:

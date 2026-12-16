@@ -17,14 +17,13 @@ que existe y se separa lo que queda diferido a la fase de hardware/SMP.
 | Slots de ventana independientes en el slot PML4 288 (paso de 1 GiB), liberación de tablas, frames y entradas | Asignador dinámico de ventanas fuera del slot 288 |
 | Rollback de `init` fallido, fallo de mapeo y registro fallido; invalidación de handles por generación | Recuperación de excepciones o page faults dentro de código de módulo |
 | Cuotas de módulos, páginas por módulo, páginas totales, longitud de nombre y dependencias | Medición de cuotas en hardware real y contabilidad de memoria del frame allocator global |
-| Estadísticas, anillo de eventos y formateo de log | Integración de `KmaManager` en `kernel/src/kma.rs` y exposición por `/proc` o sysfs |
+| Estadísticas, anillo de eventos y formateo de log | Exposición de `KmaStats`/`KmaEventLog` por `/proc` o sysfs |
 | Fuzzing determinista de host del parser y de la tubería de metadatos/secciones | Fuzzing formal con cobertura/libFuzzer en QEMU o hardware |
 
-El camino de arranque `kernel_core::kma::run` sigue siendo el usado por
-`kernel/src/kma.rs`: carga, ejecuta y descarga un fixture en un solo paso. La
-API nueva de `KmaManager` está implementada y cubierta por tests de host; su
-cableado en `kernel` queda fuera de este bloque para no romper el árbol en
-paralelo.
+`kernel/src/kma.rs` integra `KmaManager` en el arranque: carga e inicializa los
+fixtures demo e imports, comprueba `Busy`, descarga con `exit`/teardown,
+rechaza el fixture manipulado y publica `kernel: kma ...`. `kma::run` sigue
+disponible como contrato one-shot de M0.
 
 ## 2. Módulos y API
 
@@ -171,8 +170,9 @@ root o el allocator.
 `Display`, `KmaEvent` implementa `Display` y `KmaEventLog::write_log` /
 `KmaManager::write_log` escriben líneas `kma: ...` en cualquier
 `core::fmt::Write` para que `kernel` las vuelque a consola o log. El
-`kernel/src/kma.rs` actual mantiene sus propias líneas `kernel: kma ...`
-porque todavía usa `kma::run`.
+`kernel/src/kma.rs` actual usa `KmaManager` y emite sus propias líneas
+`kernel: kma ...` para conservar el contrato de `kma-smoke.py`; `write_log`
+queda disponible para una futura exposición por `/proc` o sysfs.
 
 ## 5. Fuzzing determinista de host
 
@@ -213,17 +213,19 @@ Total de `kernel-core`: 209 tests de host a fecha de este documento.
   descarga segura con módulos ejecutándose en APs requiere el scheduler SMP y
   se validará en la fase de hardware/SMP.
 - **Hardware real:** los fixtures y mocks de host cubren la lógica de page
-  tables y liberación, pero la ejecución real de `KmaManager` y el smoke de
-  carga/descarga repetida en QEMU/OVMF con APs aparcadas quedan para la
-  integración en `kernel` y la matriz de hardware.
+  tables y liberación; el arranque de `kernel` ya ejecuta `KmaManager` con los
+  fixtures demo e imports y `kma-smoke.py` lo cubre en QEMU/OVMF. Queda la
+  carga/descarga repetida con APs y la validación en hardware real.
 - **Asignador de ventanas:** sigue siendo el slot PML4 288 con slots de 1 GiB;
   no es un asignador dinámico de espacio virtual.
 - **Ventana one-shot:** `run` no soporta dependencias, parámetros,
   `NO_UNLOAD` ni SMP; `KmaManager` sí soporta dependencias y `NO_UNLOAD`, pero
   rechaza parámetros y SMP.
-- **Integración en `kernel`:** `kernel/src/kma.rs` sigue llamando a `kma::run`
-  y no usa `KmaManager` ni `write_log`; el cambio de cableado debe hacerse en
-  `kernel` cuando se quiera descarga en caliente real.
+- **Integración en `kernel`:** `kernel/src/kma.rs` usa `KmaManager` en el
+  arranque (demo, imports, `Busy`, descarga y fixture manipulado) y conserva
+  las líneas `kernel: kma ...` que exige el smoke; falta exponer
+  `KmaStats`/`write_log` por `/proc` o sysfs y cubrir descarga en caliente
+  real con SMP.
 - **Fuzzing formal:** los tests deterministas de host no son cobertura
   guiada; la campaña formal queda para CI/hardware.
 

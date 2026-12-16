@@ -23,7 +23,7 @@ scratch de kernel en ring 0. El módulo `fpu` expone `FpuState` de 512 bytes y
 `restore` (`FXRSTOR`) para que `kernel` guarde y restaure el estado por tarea.
 No hay XSAVE/AVX: `CR4.OSXSAVE` se limpia y AVX provoca `#UD`.
 
-La región alta de usuario vive en `0x10_0000_0000..+256 MiB` y se valida con
+La región alta de usuario vive en `0x10_0000_0000..+1 GiB` y se valida con
 page walk por PTE. La página de fault de ring 3 se entrega como `SIGSEGV` a
 través de `exceptions::set_page_fault_hook`; un fault de ring 0 sigue siendo
 diagnóstico y `halt`.
