@@ -121,7 +121,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración, instante y conversiones de ciclos/frecuencia con wrap. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer`, `cycles_to_duration`, `cycles_to_nanos`, `elapsed_cycles`, `frequency_from_cycles`, `ExtendedCounter` | 7 |
 | Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
-| KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. SMP real y cableado en `kernel` pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
+| KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `kernel/src/kma.rs`; SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
 Total: **209 tests de host**. La tabla resume responsabilidades; el detalle de
 firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
@@ -253,10 +253,11 @@ de PTY.
   responsabilidades.
 - KMA-M3 está implementado en `src/kma/` y probado en host con mocks de page
   tables/frames (slots de 1 GiB, teardown, cuotas, stats/eventos, rollback y
-  fuzzing determinista). La quiescencia real por CPU/TLB shootdown, la
-  ejecución de `KmaManager` con APs y hardware real, el fuzzing con cobertura y
-  el cableado de `KmaManager` en `kernel/src/kma.rs` quedan diferidos a la
-  fase hardware/SMP.
+  fuzzing determinista). `KmaManager` está cableado en `kernel/src/kma.rs`
+  para el arranque (fixtures demo/imports, `Busy`, descarga y rechazo del
+  manipulado); la quiescencia real por CPU/TLB shootdown, la ejecución con APs
+  y hardware real, la exposición por `/proc`/sysfs y el fuzzing con cobertura
+  quedan diferidos a la fase hardware/SMP.
 - El acceso al framebuffer ya está encapsulado en `fb::FbMem`, pero la consola
   F4.0 (cursor, scroll, fuentes y salida de logs) y la migración del patrón de
   `kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar
@@ -278,7 +279,7 @@ de PTY.
 - La base GS de usuario no se guarda por proceso (siempre 0); FS base sí. El
   page fault de ring 3 se entrega como `SIGSEGV`; otras excepciones de hardware
   todavía no se traducen a señales.
-- Estado del workspace: F0 completo, F1 cerrado y F2 en curso. F2.1 quedó
+- Estado del workspace: F0 completo; F1, F2 y F2.1 cerrados. F2.1 quedó
   cerrado con page cache compartida (pins y `SOFTWARE_SHARED`) y job control de
   PTY (`SIGSTOP`/`SIGCONT`, `WUNTRACED`/`WCONTINUED` y `TaskState::Stopped`).
   F3 (ext4 RO, overlay y particiones) vive en `kernel-fs`, `kernel` y

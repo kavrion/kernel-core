@@ -80,14 +80,14 @@ Volver al [índice](../tecnica.md).
 3. Higher-half, KASLR, SMEP/SMAP y detección real de CPUID.
 4. Per-CPU y SMP: sustituir el estado global de syscall/APIC por área por CPU,
    añadir IPIs y TLB shootdown.
-5. KMA-M3: integrar `KmaManager`/`KmaStats`/`write_log` en `kernel/src/kma.rs`
-   (el camino one-shot `run` sigue siendo el contrato de arranque), añadir
-   quiescencia SMP real con épocas/TLB shootdown y validar carga/descarga en
-   hardware; el fuzzing con cobertura queda para CI.
+5. KMA-M3: `KmaManager` ya está integrado en `kernel/src/kma.rs`; falta
+   exponer `KmaStats`/`write_log` por `/proc` o sysfs, añadir quiescencia SMP
+   real con épocas/TLB shootdown y validar carga/descarga en hardware; el
+   fuzzing con cobertura queda para CI.
 6. IOAPIC/MSI, calibración del tick LAPIC para scheduling/deadlines y
    prioridades de preempción; el reloj monótono ya usa TSC calibrado con PIT
-   (`clock.rs`), pero `kernel` debe adoptar `arch::monotonic_*` en sus syscalls
-   de tiempo/uptime/timestamps.
+   (`clock.rs`) y `kernel` ya consume `arch::monotonic_*` en relojes, timerfd,
+   `sysinfo`, `/proc/uptime` y timestamps internos.
 7. XSAVE/AVX cuando el soporte de FPU por tarea se amplíe.
 8. Invalidación/unmap atómico de pins para que tmpfs pueda compartir páginas;
    hoy solo los inodos inmutables son `cache_sharable`.

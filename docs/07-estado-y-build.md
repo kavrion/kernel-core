@@ -31,9 +31,10 @@ rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
 `MmioMapper`, que `kernel` debe implementar con `PageTableBuilder`; no hay unmap
 automático, IOMMU ni cambios de caché posteriores al mapeo.
 
-KMA: el camino de arranque sigue siendo `kma::run` en `src/kma/loader.rs`
-(ventana propia en el slot PML4 288, relocaciones, W^X, `init`/`exit` y
-liberación). M1 verifica firmas Ed25519 con `KmaKeyring` (`DEFAULT_KEYRING`
+KMA: `src/kma/loader.rs` conserva `kma::run` (ventana propia en el slot PML4
+288, relocaciones, W^X, `init`/`exit` y liberación); `kernel/src/kma.rs` usa
+`KmaManager` en el arranque con los fixtures demo e imports. M1 verifica firmas
+Ed25519 con `KmaKeyring` (`DEFAULT_KEYRING`
 con la clave de desarrollo), revocación por `(key_id, build_id)` y digest
 canónico de `kma`; un fixture manipulado se rechaza con `BadSignature`. M2
 añade exports del kernel (`kma_add`, `kma_kernel_magic`), imports versionados
@@ -43,8 +44,8 @@ con quiescencia, rechazo por referencias (`Busy`), dependientes o
 `NO_UNLOAD`, teardown de page tables/frames con `detach_slot`, rollback de
 `init`/mapeo fallidos, handles con generación `u64`, cuotas tipadas
 (`KmaQuotas`/`KmaQuotaError`), instrumentación (`KmaStats`, `KmaEventLog`,
-`write_log`) y tests de fuzzing determinista de host. La quiescencia real por
-CPU/TLB shootdown, el cableado de `KmaManager` en `kernel/src/kma.rs` y la
+`write_log`) y tests de fuzzing determinista de host. `KmaManager` ya está
+cableado en `kernel/src/kma.rs`; la quiescencia real por CPU/TLB shootdown y la
 validación en hardware/SMP quedan pendientes. Contratos en
 [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) y
 [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md).

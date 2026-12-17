@@ -146,9 +146,9 @@ KMA=1 SMP=1 TIMEOUT=90 bash repos/kernel-tests/qemu/matrix-smoke.sh
   dependencias, `NO_UNLOAD`, refcount, quiescencia, cuotas e instrumentación,
   pero sigue rechazando SMP y parámetros.
 - La descarga en caliente de `KmaManager` está probada en host con mocks de
-  page tables y frames; la quiescencia real por CPU/TLB shootdown depende del
-  scheduler SMP (fase hardware/SMP) y el cableado en `kernel/src/kma.rs` sigue
-  usando `run`.
+  page tables y frames y `kernel/src/kma.rs` ya lo usa en el arranque con los
+  fixtures demo e imports; la quiescencia real por CPU/TLB shootdown depende
+  del scheduler SMP (fase hardware/SMP).
 - Ventana fija en el slot PML4 288 con slots de 1 GiB; un futuro asignador
   dinámico la sustituirá.
 - El módulo se ejecuta en ring 0 y es código de confianza; la firma es la
