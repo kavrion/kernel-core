@@ -33,7 +33,7 @@ use crate::paging::{FrameMemory, FrameSource, PageTableEntry, PageTableMemory};
 
 /// Base of the per-process high user region (64 GiB, 1 GiB aligned).
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-/// Size of the high user region (1 GiB, one full PDPT slot).
+/// Size of the high user region (4 GiB, four full PDPT slots).
 ///
 /// Mesa llvmpipe maps large shared objects (`libLLVM` ~165 MiB and
 /// `libgallium` ~55 MiB) plus their dependencies and guard gaps; the previous
@@ -41,12 +41,12 @@ pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
 /// one PDPT slot keeps the region owned by `PDPT[64]` without crossing into
 /// another slot; page tables are still allocated on demand (at most 512 PD
 /// entries / 512 PT pages when the whole GiB is touched).
-pub const USER_HIGH_SIZE: u64 = 1024 * 1024 * 1024;
+pub const USER_HIGH_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 /// End of the high user region (exclusive): 64 GiB + 1 GiB.
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 const _: () = assert!(USER_HIGH_BASE.is_multiple_of(1 << 30));
-const _: () = assert!(USER_HIGH_SIZE <= (1 << 30));
+const _: () = assert!(USER_HIGH_SIZE <= (1 << 32) && USER_HIGH_SIZE.is_multiple_of(1 << 30));
 const _: () = assert!(USER_HIGH_LIMIT - USER_HIGH_BASE == USER_HIGH_SIZE);
 
 /// Kind of access validated against a user range.
@@ -69,7 +69,10 @@ const MAX_PHYS_EXCLUSIVE: u64 = 1 << 52;
 
 const PML4_SLOT: usize = pml4_index(USER_BASE);
 const LOW_PDPT_SLOT: usize = pdpt_index(USER_BASE);
+#[cfg(test)]
 const HIGH_PDPT_SLOT: usize = pdpt_index(USER_HIGH_BASE);
+const HIGH_FIRST_PDPT: usize = pdpt_index(USER_HIGH_BASE);
+const HIGH_LAST_PDPT: usize = pdpt_index(USER_HIGH_LIMIT - 1);
 const LOW_FIRST_PD: usize = pd_index(USER_BASE);
 const LOW_LAST_PD: usize = pd_index(USER_LIMIT - 1);
 const HIGH_FIRST_PD: usize = pd_index(USER_HIGH_BASE);
@@ -225,14 +228,16 @@ where
     check_frame(low_pd)?;
     clear_pd_window(memory, frames, low_pd, LOW_FIRST_PD, LOW_LAST_PD, false)?;
 
-    let high = memory.table(pdpt_frame).entries[HIGH_PDPT_SLOT];
-    if high.is_present() {
-        if high.is_huge() {
-            return Err(KernelError::NotSupported);
+    for slot in HIGH_FIRST_PDPT..=HIGH_LAST_PDPT {
+        let high = memory.table(pdpt_frame).entries[slot];
+        if high.is_present() {
+            if high.is_huge() {
+                return Err(KernelError::NotSupported);
+            }
+            let high_pd = Frame(high.address());
+            check_frame(high_pd)?;
+            clear_pd_window(memory, frames, high_pd, HIGH_FIRST_PD, HIGH_LAST_PD, true)?;
         }
-        let high_pd = Frame(high.address());
-        check_frame(high_pd)?;
-        clear_pd_window(memory, frames, high_pd, HIGH_FIRST_PD, HIGH_LAST_PD, true)?;
     }
     Ok(())
 }
@@ -261,15 +266,17 @@ where
     let low_pd = Frame(low.address());
     check_frame(low_pd)?;
 
-    let high = memory.table(pdpt_frame).entries[HIGH_PDPT_SLOT];
-    if high.is_present() {
-        if high.is_huge() {
-            return Err(KernelError::NotSupported);
+    for slot in HIGH_FIRST_PDPT..=HIGH_LAST_PDPT {
+        let high = memory.table(pdpt_frame).entries[slot];
+        if high.is_present() {
+            if high.is_huge() {
+                return Err(KernelError::NotSupported);
+            }
+            let high_pd = Frame(high.address());
+            check_frame(high_pd)?;
+            memory.table_mut(pdpt_frame).entries[slot] = PageTableEntry::new();
+            frames.free_frame(high_pd);
         }
-        let high_pd = Frame(high.address());
-        check_frame(high_pd)?;
-        memory.table_mut(pdpt_frame).entries[HIGH_PDPT_SLOT] = PageTableEntry::new();
-        frames.free_frame(high_pd);
     }
 
     memory.table_mut(pdpt_frame).entries[LOW_PDPT_SLOT] = PageTableEntry::new();
@@ -457,26 +464,28 @@ where
     )?;
     memory.table_mut(new_pdpt).entries[LOW_PDPT_SLOT] = repoint(parent_low, new_low_pd);
 
-    let parent_high = memory.table(parent_pdpt).entries[HIGH_PDPT_SLOT];
-    if parent_high.is_present() {
-        if parent_high.is_huge() {
-            return Err(KernelError::NotSupported);
+    for slot in HIGH_FIRST_PDPT..=HIGH_LAST_PDPT {
+        let parent_high = memory.table(parent_pdpt).entries[slot];
+        if parent_high.is_present() {
+            if parent_high.is_huge() {
+                return Err(KernelError::NotSupported);
+            }
+            let parent_high_pd = Frame(parent_high.address());
+            check_frame(parent_high_pd)?;
+            let new_high_pd = alloc_tracked(frames, owned)?;
+            copy_table(memory, parent_high_pd, new_high_pd);
+            clone_pd_window(
+                memory,
+                frames,
+                owned,
+                parent_high_pd,
+                new_high_pd,
+                HIGH_FIRST_PD,
+                HIGH_LAST_PD,
+                true,
+            )?;
+            memory.table_mut(new_pdpt).entries[slot] = repoint(parent_high, new_high_pd);
         }
-        let parent_high_pd = Frame(parent_high.address());
-        check_frame(parent_high_pd)?;
-        let new_high_pd = alloc_tracked(frames, owned)?;
-        copy_table(memory, parent_high_pd, new_high_pd);
-        clone_pd_window(
-            memory,
-            frames,
-            owned,
-            parent_high_pd,
-            new_high_pd,
-            HIGH_FIRST_PD,
-            HIGH_LAST_PD,
-            true,
-        )?;
-        memory.table_mut(new_pdpt).entries[HIGH_PDPT_SLOT] = repoint(parent_high, new_high_pd);
     }
 
     memory.table_mut(new_root).entries[PML4_SLOT] = repoint(parent_pml4, new_pdpt);
