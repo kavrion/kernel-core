@@ -7,8 +7,11 @@
 
 pub mod apic;
 pub mod clock;
+pub mod cpuid;
+pub mod crash;
 pub mod exceptions;
 pub mod gdt;
+pub mod hardening;
 pub mod idt;
 pub mod ipi;
 pub mod msi;
@@ -61,9 +64,16 @@ pub fn init() {
         gdt::init(tss::base(), tss::limit());
         tss::load();
         idt::init();
+        // Enable EFER.NXE, CR0.WP and CPU-supported SMEP/SMAP before paging
+        // and user copies. The FPU setup below preserves unrelated CR0/CR4
+        // bits.
+        hardening::enable_memory_protections();
         // FXSAVE/FXRSTOR must be enabled before the first ring-3 entry and
         // before any interrupt stub saves SSE state.
         crate::fpu::init();
+        // Seed the kernel CSPRNG with RDRAND/RDSEED when present; timing
+        // samples are always mixed as a zero-credit fallback.
+        crate::rand::init_early();
         // Keep IRQs disabled: the kernel enables them only after the APIC/timer
         // handlers are installed. Enabling them here would take vectors 32-255
         // with an empty IDT.

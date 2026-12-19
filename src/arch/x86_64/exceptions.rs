@@ -246,6 +246,11 @@ isr\vector:
 
 isr_common:
     cld
+    /* Re-establish RFLAGS.AC for kernel-mode user copies when SMAP is active;
+       iretq restores the interrupted user RFLAGS afterwards. */
+    pushfq
+    or qword ptr [rsp], 0x40000
+    popfq
     push rax
     push rbx
     push rcx

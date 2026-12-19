@@ -612,6 +612,12 @@ x86_64_syscall_entry:
     mov qword ptr gs:[0], rsp
     mov rsp, qword ptr gs:[8]
 
+    /* FMASK clears AC on entry; restore it while SMAP is enabled so the
+       existing user-copy helpers can access validated user pages. */
+    pushfq
+    or qword ptr [rsp], 0x40000
+    popfq
+
     /* Save the user FPU/SSE state before any Rust code can use SSE. The
        destination is a 16-byte aligned image in .bss; no GPR is touched. */
     fxsave [rip + fpu_user_scratch]
