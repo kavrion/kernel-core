@@ -287,9 +287,10 @@ impl<M: PageTableMemory, F: FrameSource> PageTableBuilder<M, F> {
 
     /// Map one 4 KiB page at `virt` to `phys` with `flags`.
     ///
-    /// `virt` and `phys` must be 4 KiB-aligned. An existing 4 KiB leaf at the
-    /// same address is replaced; a huge mapping anywhere on the path is an
-    /// error.
+    /// `virt` and `phys` must be 4 KiB-aligned. Kernel (non-`USER`) mappings
+    /// reject writable plus executable flags; user mappings may use W+X for
+    /// the Linux ABI. An existing 4 KiB leaf at the same address is replaced;
+    /// a huge mapping anywhere on the path is an error.
     pub fn map(&mut self, virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
         let addr = virt.get();
         check_page(addr, phys, flags)?;
@@ -309,7 +310,8 @@ impl<M: PageTableMemory, F: FrameSource> PageTableBuilder<M, F> {
 
     /// Map one 2 MiB huge page at `virt` to `phys` with `flags`.
     ///
-    /// `virt` and `phys` must be 2 MiB-aligned. The PD entry must not already
+    /// `virt` and `phys` must be 2 MiB-aligned. Kernel (non-`USER`) mappings
+    /// reject writable plus executable flags. The PD entry must not already
     /// be present; this builder never splits an existing table or huge page.
     pub fn map_huge(
         &mut self,
@@ -708,7 +710,9 @@ fn check_frame(frame: Frame) -> KernelResult<()> {
 }
 
 fn check_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
-    if flags.is_wx() {
+    // Kernel mappings stay W^X. User mappings may be W+X for the Linux ABI;
+    // the VMA layer restricts that to anonymous private ranges.
+    if flags.is_wx() && !flags.contains(PageFlags::USER) {
         return Err(KernelError::InvalidArgument);
     }
     let phys = phys.get();
@@ -722,7 +726,7 @@ fn check_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
 }
 
 fn check_huge_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
-    if flags.is_wx() {
+    if flags.is_wx() && !flags.contains(PageFlags::USER) {
         return Err(KernelError::InvalidArgument);
     }
     let phys = phys.get();
@@ -1006,6 +1010,13 @@ mod tests {
         // Rejection happens before allocating any intermediate table.
         assert_eq!(builder.memory().table_count(), 1);
         assert_eq!(builder.translate(virt), None);
+
+        // User mappings may carry W+X for the Linux ABI (libffi/ctypes/JITs);
+        // the kernel VMA policy restricts that to anonymous private ranges.
+        assert_eq!(
+            builder.map(virt, phys, flags.union(PageFlags::USER)),
+            Ok(())
+        );
     }
 
     #[test]

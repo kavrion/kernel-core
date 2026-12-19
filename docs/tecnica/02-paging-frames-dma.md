@@ -30,7 +30,7 @@ Bits de `PageFlags` (máscara de política, `u64`):
 | `READ` | 0 | legible; en x86 `PRESENT` ya implica lectura |
 | `WRITE` | 1 | escribible; se rechaza junto a `EXEC` |
 | `EXEC` | 2 | ejecutable; si falta se activa `NO_EXECUTE` |
-| `USER` | 3 | accesible desde ring 3 |
+| `USER` | 3 | accesible desde ring 3; habilita W+X de usuario (política en `kernel`) |
 | `GLOBAL` | 4 | entrada global de TLB |
 | `CACHE_DISABLE` | 5 | `PCD` |
 | `WRITE_COMBINE` | 6 | `PWT` |
@@ -76,20 +76,19 @@ Para procesos con address spaces separados, la API pública vive en
 `src/user_space.rs` y cubre las dos regiones de usuario:
 
 ```text
-USER_BASE..USER_LIMIT              ventana baja 0x0040_0000..0x0080_0000
-USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+1 GiB
+USER_BASE..USER_LIMIT              ventana baja 0x0040_0000..0x0800_0000 (128 MiB)
+USER_HIGH_BASE..USER_HIGH_LIMIT    región alta 0x10_0000_0000..+4 GiB
 ```
 
-La ventana baja conserva el alias de identidad sobre los frames 4-8 MiB. La
-región alta empieza en 64 GiB, mide 1 GiB (`USER_HIGH_LIMIT` = 64 GiB +
-1 GiB), es VA puro, sin hojas supervisoras, y se mapea en PML4 0 / PDPT 64.
-Cabe en un único slot PDPT y las tablas se asignan bajo demanda (como máximo
-512 PD y 512 PT si se toca todo el GiB). Las tablas de kernel (identidad,
+La ventana baja conserva el alias de identidad sobre los frames 4-128 MiB
+(PD 2..63) y permite `ET_EXEC` fijos grandes; la región alta empieza en 64 GiB,
+mide 4 GiB (`USER_HIGH_LIMIT` = 64 GiB + 4 GiB), es VA puro, sin hojas
+supervisoras, y ocupa PDPT 64..67. Las tablas se asignan bajo demanda. Las tablas de kernel (identidad,
 direct map, imagen) se comparten; solo son privadas las tablas de usuario.
 
 ```rust
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-pub const USER_HIGH_SIZE: u64 = 1024 * 1024 * 1024;
+pub const USER_HIGH_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 pub enum UserAccess { Read, Write }
@@ -160,8 +159,8 @@ pub fn flush_tlb_range(start: u64, end: u64);
 Contratos:
 
 - `clone_user_space` copia el root y crea un PDPT privado en PML4 0. Clona el
-  PD y los PT de la ventana baja (PD 2..3) y, si existe, el PD y los PT de la
-  región alta (PD 0..127 de PDPT 64). En la ventana baja solo las hojas
+  PD y los PT de la ventana baja (PD 2..63) y, si existe, el PD y los PT de la
+  región alta (PDPT 64..67). En la ventana baja solo las hojas
   presentes con `USER` son datos del proceso y reciben un frame nuevo copiado
   con `FrameMemory::copy_frame`; las supervisoras se comparten. En la región
   alta toda hoja presente no marcada `SOFTWARE_SHARED` es privada y se copia,
@@ -183,7 +182,8 @@ Contratos:
   usuario y cubre también la región alta; una página `PROT_NONE` no es
   validable como acceso de usuario.
 - `protect_user_range` cambia permisos preservando la dirección física y el
-  marcador `SOFTWARE_SHARED`, rechaza W^X y permite volver desde `PROT_NONE`
+  marcador `SOFTWARE_SHARED`, permite W+X en hojas `USER` (la política de
+  anónimo privado vive en el VMA de `kernel`) y permite volver desde `PROT_NONE`
   (`USER` solo) a permisos normales en la región alta. En la ventana baja no
   convierte un hueco supervisor en hoja de usuario.
 - `unmap_user_range` limpia hojas privadas y libera sus frames; las hojas

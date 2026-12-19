@@ -282,13 +282,15 @@ APIs seguras para que `kernel` no use `unsafe`:
 - `stack_top()`, `set_kernel_stack(top)` y `kernel_stack_top()`: pila estática
   de syscall y campo `kernel_rsp` del área `GS`. Es un contrato single-CPU:
   no cambiar la pila con una syscall en vuelo.
-- `child_stack_top(index)` y `CHILD_STACK_*`: pool estático de 31 pilas de
-  16 KiB para los procesos hijos (slots 1..=31; el slot 0 usa la pila estática
-  de syscall, de modo que `CHILD_STACK_PROCESS_LIMIT = 32` debe coincidir con
-  `MAX_PROCESSES` de `kernel`). El frame ya no se copia allí; la pila solo se
+- `child_stack_top(index)` y `CHILD_STACK_*`: pool estático temprano de 31
+  pilas de 16 KiB para los procesos hijos (slots 1..=31; el slot 0 usa la pila
+  estática de syscall). `CHILD_STACK_PROCESS_LIMIT = 256` documenta el límite de
+  slots del scheduler y debe coincidir con `MAX_PROCESSES` de `kernel`; el pool
+  estático sigue siendo fijo (496 KiB) y `child_stack_top` devuelve `None` para
+  índices `>= CHILD_STACK_COUNT`. El frame ya no se copia allí; la pila solo se
   usa en la próxima entrada al kernel de esa tarea. El scheduler real de
-  `kernel` mantiene pilas de 128 KiB en el heap para los 32 slots y deja este
-  pool como respaldo de la entrada temprana.
+  `kernel` mantiene pilas de 128 KiB en el heap asignadas perezosamente para
+  los 256 slots y deja este pool como respaldo de la entrada temprana.
 
 `dispatch_int80` no ejecuta el hook: el retorno por `iretq` no cambia.
 

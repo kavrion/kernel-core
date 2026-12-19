@@ -153,8 +153,9 @@ firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   dirección física cero. `write_user_bytes` es la variante con root explícito
   para rutas de finalización.
 - `protect_user_range` conserva la dirección física y el marcador
-  `SOFTWARE_SHARED`, rechaza W^X y permite `PROT_NONE` reversible en la región
-  alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
+  `SOFTWARE_SHARED`, rechaza W^X en mapeos de kernel/supervisor (los mapeos
+  `USER` admiten W+X para la ABI Linux y el VMA de `kernel` lo limita a anónimo
+  privado) y permite `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
   liberarlas y es idempotente.
 - `BitmapFrameAllocator` solo marca como libres las regiones `Conventional` al
   inicializar, reserva el primer MiB y mantiene contadores de asignación,
@@ -268,11 +269,12 @@ de PTY.
   debe aportar el mapper real (`PageTableBuilder` con `with_root`), la
   asignación DMA y el probe del dispositivo.
 - La entrada temprana usa una pila estática de 16 KiB para el slot 0 (PID 1) y
-  un pool de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
-  `CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES = 32` de
-  `kernel`); el scheduler de `kernel` usa 32 pilas de 128 KiB en el heap
-  (4 MiB) porque las estáticas desbordaban con `fork` + busybox. No cambiar el
-  contrato de `set_kernel_stack` con una syscall en vuelo.
+  un pool fijo de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
+  `CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES = 256` de
+  `kernel`); el scheduler de `kernel` usa pilas de 128 KiB en el heap asignadas
+  perezosamente por slot (hasta 32 MiB) porque las estáticas desbordaban con
+  `fork` + busybox. No cambiar el contrato de `set_kernel_stack` con una
+  syscall en vuelo.
 - `DmaBuffer` no libera frames; la contabilidad por proceso y los límites de
   memoria siguen pendientes. La liberación de address spaces sí existe y el
   reaping la usa.

@@ -290,12 +290,15 @@ where
 /// Change the permissions of a mapped user range.
 ///
 /// `start` and `end` must be 4 KiB aligned, non-empty and fully inside one
-/// user region. `flags` must include [`PageFlags::USER`] and must not be
-/// writable and executable at the same time. Every page must already have a
-/// present `USER` leaf; holes, supervisor leaves and huge pages are rejected.
-/// The physical address is preserved. `PageFlags::USER` alone is `PROT_NONE`:
-/// the leaf stays present (so its frame remains owned) but loses `USER`,
-/// `WRITABLE` and gains `NO_EXECUTE`. No frames are allocated or freed.
+/// user region. `flags` must include [`PageFlags::USER`]. User mappings may
+/// be writable and executable at the same time to match the Linux ABI
+/// (libffi/ctypes/JITs); the `kernel` crate's VMA policy restricts W+X to
+/// anonymous private mappings and rejects kernel W^X in the page builder.
+/// Every page must already have a present `USER` leaf; holes, supervisor
+/// leaves and huge pages are rejected. The physical address is preserved.
+/// `PageFlags::USER` alone is `PROT_NONE`: the leaf stays present (so its
+/// frame remains owned) but loses `USER`, `WRITABLE` and gains `NO_EXECUTE`.
+/// No frames are allocated or freed.
 pub fn protect_user_range<M: PageTableMemory>(
     memory: &mut M,
     root: Frame,
@@ -305,7 +308,7 @@ pub fn protect_user_range<M: PageTableMemory>(
 ) -> KernelResult<()> {
     check_frame(root)?;
     check_aligned_range(start, end)?;
-    if !flags.contains(PageFlags::USER) || flags.is_wx() {
+    if !flags.contains(PageFlags::USER) {
         return Err(KernelError::InvalidArgument);
     }
 
@@ -320,6 +323,10 @@ pub fn protect_user_range<M: PageTableMemory>(
             Ok(leaf) if leaf.is_user() || high_region => {}
             Ok(_) => return Err(KernelError::NotFound),
             Err(WalkError::Huge) => return Err(KernelError::NotSupported),
+            // High mappings are demand-paged for anonymous and private file
+            // VMAs; a missing leaf is not an error, the fault handler uses the
+            // VMA protection when it materializes the page.
+            Err(WalkError::Missing) if high_region => {}
             Err(WalkError::Missing) => return Err(KernelError::NotFound),
         }
         page += PAGE_BYTES;
@@ -327,10 +334,15 @@ pub fn protect_user_range<M: PageTableMemory>(
 
     page = start;
     while page < end {
-        let (pt, index, _) = leaf_slot(memory, root, page).map_err(KernelError::from)?;
-        let entry = memory.table(pt).entries[index];
-        memory.table_mut(pt).entries[index] =
-            PageTableEntry::from_bits(protected_bits(entry, flags));
+        match leaf_slot(memory, root, page) {
+            Ok((pt, index, _)) => {
+                let entry = memory.table(pt).entries[index];
+                memory.table_mut(pt).entries[index] =
+                    PageTableEntry::from_bits(protected_bits(entry, flags));
+            }
+            Err(WalkError::Missing) if high_region => {}
+            Err(error) => return Err(KernelError::from(error)),
+        }
         page += PAGE_BYTES;
     }
     Ok(())

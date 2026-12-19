@@ -349,13 +349,15 @@ fn protect_updates_permissions_and_rejects_invalid_ranges() {
     let start = USER_BASE;
     let end = USER_BASE + PAGE_BYTES;
 
+    // Linux user mappings may be W+X; the VMA layer restricts it to
+    // anonymous private ranges.
     let wx = PageFlags::WRITE
         .union(PageFlags::EXEC)
         .union(PageFlags::USER);
-    assert_eq!(
-        protect(&store, root, start, end, wx),
-        Err(KernelError::InvalidArgument)
-    );
+    protect(&store, root, start, end, wx).unwrap();
+    let page = leaf(&store, root, start);
+    assert!(page.is_present() && page.is_user() && page.is_writable());
+    assert_eq!(page.bits() & PageTableEntry::NO_EXECUTE, 0);
     assert_eq!(
         protect(&store, root, start, end, PageFlags::READ),
         Err(KernelError::InvalidArgument)

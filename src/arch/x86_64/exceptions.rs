@@ -25,13 +25,30 @@ pub const PAGE_FAULT_VECTOR: u64 = 14;
 
 /// Ring-3 page-fault hook installed by the process layer.
 ///
-/// The hook receives the canonical interrupt frame and returns the frame the
-/// assembly restore path must resume. It must turn the fault into `SIGSEGV`
-/// delivery or terminate the process; a kernel fault never reaches it.
-pub type PageFaultHook = fn(*mut InterruptFrame) -> *mut InterruptFrame;
+/// The hook receives the canonical interrupt frame, the faulting linear
+/// address (CR2) and the hardware error code, and returns the frame the
+/// assembly restore path must resume. It resolves demand-paged mappings or
+/// turns the fault into `SIGSEGV` delivery/termination; a kernel fault never
+/// reaches it.
+pub type PageFaultHook = fn(*mut InterruptFrame, u64, u64) -> *mut InterruptFrame;
 
 /// Registered ring-3 page-fault hook, stored as a function address.
 static PAGE_FAULT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Ring-3 non-page-fault exception hook installed by the process layer.
+///
+/// Receives the canonical frame of a synchronous exception raised in ring 3
+/// (`#GP`, `#UD`, `#BP`, `#DE`, ...) and converts it into signal delivery just
+/// like the page-fault hook does. Kernel-mode exceptions never reach it.
+pub type UserExceptionHook = fn(*mut InterruptFrame) -> *mut InterruptFrame;
+
+/// Registered ring-3 non-page-fault exception hook.
+static USER_EXCEPTION_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the ring-3 non-page-fault exception hook.
+pub fn set_user_exception_hook(hook: UserExceptionHook) {
+    USER_EXCEPTION_HOOK.store(hook as usize, Ordering::Release);
+}
 
 /// Install the ring-3 page-fault hook.
 ///
@@ -393,9 +410,15 @@ pub unsafe extern "sysv64" fn exception_dispatch(
                     // SAFETY: `set_page_fault_hook` only stores this function
                     // pointer and the hook lives for the kernel lifetime.
                     let hook: PageFaultHook = unsafe { core::mem::transmute(address) };
+                    // CR2 holds the faulting linear address; the CPU-pushed
+                    // error code is the first field after the vector slot.
+                    let fault_address = read_cr2();
+                    // SAFETY: `frame` is non-null and was built by the stub;
+                    // a ring-3 entry always has the full 22-word frame.
+                    let error_code = unsafe { core::ptr::addr_of!((*frame).error_code).read() };
                     // The hook contract returns a frame the restore path can
                     // use; a ring-3 entry has the full 22-word frame.
-                    return hook(frame);
+                    return hook(frame, fault_address, error_code);
                 }
             }
             page_fault()
@@ -424,7 +447,22 @@ pub unsafe extern "sysv64" fn exception_dispatch(
             }
             frame
         }
-        _ => unknown_exception(),
+        _ => {
+            // Synchronous faults taken in ring 3 (#GP, #UD, #BP, #DE, ...)
+            // are process signals on Linux, not kernel halts.
+            let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
+            if cs & 3 == 3 {
+                let address = USER_EXCEPTION_HOOK.load(Ordering::Acquire);
+                if address != 0 {
+                    // SAFETY: `set_user_exception_hook` only stores this
+                    // function pointer and the hook lives for the kernel
+                    // lifetime; `frame` is a valid stub-built frame.
+                    let hook: UserExceptionHook = unsafe { core::mem::transmute(address) };
+                    return hook(frame);
+                }
+            }
+            unknown_exception()
+        }
     }
 }
 
