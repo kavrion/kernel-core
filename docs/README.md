@@ -298,12 +298,18 @@ Dentro del workspace, por nombre:
   los wrappers de `arch`.
 - `kernel-tests/qemu/README.md`: smokes de arranque, timer/preempción, FPU,
   señales, address spaces, virtio, ext4 y overlay.
-- `kernel-meta/docs/16-roadmap-y-hitos.md`, `17-adrs.md` y
-  `19-estandares-desarrollo.md`: fases, ADR-0015 (identidad/direct map) y
-  checklist normativo.
-- `kernel-meta/docs/22-f2-dinamico-mmap-ldso.md`: contexto de la fase que más
-  usa page tables por proceso, page cache y mmap file-backed.
-- `libs/README.md`: convención de extracción de librerías puras.
+- [`docs/estado-y-roadmap.md`](../../../docs/estado-y-roadmap.md),
+  [`docs/estructura.md`](../../../docs/estructura.md) y
+  [`docs/tecnica.md`](../../../docs/tecnica.md): estado del workspace,
+  organización y criterios técnicos.
+- [`kernel-libs/kma/README.md`](../../kernel-libs/kma/README.md) y
+  [`kernel-libs/kma/docs/README.md`](../../kernel-libs/kma/docs/README.md):
+  formato y parser KMA consumidos por `kernel-core`.
+- [`kernel/docs/tecnica/03-memoria-y-page-cache.md`](../../kernel/docs/tecnica/03-memoria-y-page-cache.md):
+  contexto de los subsistemas que más usan page tables por proceso, page cache
+  y mmap file-backed.
+- [`libs/README.md`](../../../libs/README.md): convención de extracción de
+  librerías puras.
 
 Reglas de dependencia:
 

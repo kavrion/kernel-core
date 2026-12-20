@@ -24,6 +24,14 @@ kernel-core/
 ├── LICENSE / NOTICE        # Doble licencia GPL-3.0-or-later/comercial y atribución
 ├── docs/
 │   ├── README.md           # portal de documentación
+│   ├── 01-proposito.md     # propósito y alcance
+│   ├── 02-modulos.md       # mapa de módulos
+│   ├── 03-syscalls-y-excepciones.md
+│   ├── 04-memoria-y-address-spaces.md
+│   ├── 05-framebuffer.md
+│   ├── 06-reglas.md
+│   ├── 07-estado-y-build.md
+│   ├── 08-licencia-y-referencias.md
 │   ├── tecnica.md          # índice técnico por dominio
 │   ├── tecnica/
 │   │   ├── 01-frontera-y-modulos.md
