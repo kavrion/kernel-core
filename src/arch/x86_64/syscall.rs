@@ -26,10 +26,16 @@ use super::exceptions::InterruptFrame;
 use super::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use crate::sync::{Once, SpinLock};
 
-/// Start of the user virtual window.
+/// Start of the low user virtual window.
 pub const USER_BASE: u64 = 0x0040_0000;
-/// End of the user virtual window.
-pub const USER_LIMIT: u64 = 0x0080_0000;
+/// End of the low user virtual window (128 MiB).
+///
+/// Fixed-address `ET_EXEC` binaries such as GCC's `cc1` (~54 MiB) and their
+/// `brk` need more than the original 4 MiB; the window stays inside the first
+/// PDPT slot (1 GiB) so its page-table depth does not change. The high region
+/// at [`crate::user_space::USER_HIGH_BASE`] remains the primary address space
+/// for PIE/anonymous mappings.
+pub const USER_LIMIT: u64 = 0x0800_0000;
 
 pub const SYS_READ: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
@@ -141,22 +147,27 @@ unsafe impl Sync for SyscallStack {}
 
 static SYSCALL_STACK: SyscallStack = SyscallStack(UnsafeCell::new([0; SYSCALL_STACK_SIZE]));
 
-/// Number of stacks in the child process pool.
+/// Number of stacks in the static early child process pool.
 ///
 /// The early layout assigns the static syscall stack to slot 0 (PID 1) and one
-/// pool stack to each child slot `1..=CHILD_STACK_COUNT`, so the early layout
-/// covers [`CHILD_STACK_PROCESS_LIMIT`] slots. This must stay in sync with
-/// `kernel::process::MAX_PROCESSES` (32 slots -> 31 child stacks, enforced by
-/// an assert in both crates). The full scheduler in `kernel` currently gives
-/// every slot its own heap-backed 128 KiB stack and keeps this pool as the
-/// static fallback for the early entry.
+/// pool stack to each early child slot `1..=CHILD_STACK_COUNT`. The full
+/// scheduler in `kernel` heap-allocates a private 128 KiB stack lazily for
+/// every slot up to [`CHILD_STACK_PROCESS_LIMIT`]; this fixed pool stays small
+/// as a fallback for the early entry instead of scaling the static BSS with
+/// the process table. Callers must treat [`child_stack_top`] returning `None`
+/// (index `>= CHILD_STACK_COUNT`) as a normal out-of-range condition.
 pub const CHILD_STACK_COUNT: usize = 31;
-/// Process slots covered by the static syscall stack plus the child stack pool.
-pub const CHILD_STACK_PROCESS_LIMIT: usize = CHILD_STACK_COUNT + 1;
+/// Maximum number of process slots the scheduler supports, including PID 1.
+///
+/// Must stay in sync with `kernel::process::MAX_PROCESSES` (256 slots); the
+/// assert in both crates enforces the match. Only `CHILD_STACK_COUNT` of the
+/// child slots have a static early stack; the rest are heap-backed.
+pub const CHILD_STACK_PROCESS_LIMIT: usize = 256;
 /// Size of each child process kernel stack.
 pub const CHILD_STACK_SIZE: usize = 16 * 1024;
 
-const _: () = assert!(CHILD_STACK_PROCESS_LIMIT == 32);
+const _: () = assert!(CHILD_STACK_PROCESS_LIMIT > CHILD_STACK_COUNT);
+const _: () = assert!(CHILD_STACK_PROCESS_LIMIT >= 128);
 
 #[repr(C, align(16))]
 struct ChildStack(UnsafeCell<[u8; CHILD_STACK_SIZE]>);
@@ -600,6 +611,12 @@ x86_64_syscall_entry:
     swapgs
     mov qword ptr gs:[0], rsp
     mov rsp, qword ptr gs:[8]
+
+    /* FMASK clears AC on entry; restore it while SMAP is enabled so the
+       existing user-copy helpers can access validated user pages. */
+    pushfq
+    or qword ptr [rsp], 0x40000
+    popfq
 
     /* Save the user FPU/SSE state before any Rust code can use SSE. The
        destination is a 16-byte aligned image in .bss; no GPR is touched. */
@@ -1135,7 +1152,7 @@ mod tests {
     #[test]
     fn child_stack_pool_is_aligned_and_distinct() {
         assert_eq!(CHILD_STACK_COUNT, 31);
-        assert_eq!(CHILD_STACK_PROCESS_LIMIT, 32);
+        assert_eq!(CHILD_STACK_PROCESS_LIMIT, 256);
         let first = child_stack_top(0).expect("first child stack");
         let second = child_stack_top(1).expect("second child stack");
         assert_eq!(first % 16, 0);

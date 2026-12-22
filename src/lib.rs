@@ -28,6 +28,7 @@ pub mod mem;
 pub mod mmio;
 pub mod paging;
 pub mod pe;
+pub mod rand;
 pub mod sync;
 pub mod task;
 pub mod time;

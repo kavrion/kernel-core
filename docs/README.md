@@ -153,8 +153,9 @@ firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   dirección física cero. `write_user_bytes` es la variante con root explícito
   para rutas de finalización.
 - `protect_user_range` conserva la dirección física y el marcador
-  `SOFTWARE_SHARED`, rechaza W^X y permite `PROT_NONE` reversible en la región
-  alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
+  `SOFTWARE_SHARED`, rechaza W^X en mapeos de kernel/supervisor (los mapeos
+  `USER` admiten W+X para la ABI Linux y el VMA de `kernel` lo limita a anónimo
+  privado) y permite `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
   liberarlas y es idempotente.
 - `BitmapFrameAllocator` solo marca como libres las regiones `Conventional` al
   inicializar, reserva el primer MiB y mantiene contadores de asignación,
@@ -268,11 +269,12 @@ de PTY.
   debe aportar el mapper real (`PageTableBuilder` con `with_root`), la
   asignación DMA y el probe del dispositivo.
 - La entrada temprana usa una pila estática de 16 KiB para el slot 0 (PID 1) y
-  un pool de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
-  `CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES = 32` de
-  `kernel`); el scheduler de `kernel` usa 32 pilas de 128 KiB en el heap
-  (4 MiB) porque las estáticas desbordaban con `fork` + busybox. No cambiar el
-  contrato de `set_kernel_stack` con una syscall en vuelo.
+  un pool fijo de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
+  `CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES = 256` de
+  `kernel`); el scheduler de `kernel` usa pilas de 128 KiB en el heap asignadas
+  perezosamente por slot (hasta 32 MiB) porque las estáticas desbordaban con
+  `fork` + busybox. No cambiar el contrato de `set_kernel_stack` con una
+  syscall en vuelo.
 - `DmaBuffer` no libera frames; la contabilidad por proceso y los límites de
   memoria siguen pendientes. La liberación de address spaces sí existe y el
   reaping la usa.
@@ -296,12 +298,18 @@ Dentro del workspace, por nombre:
   los wrappers de `arch`.
 - `kernel-tests/qemu/README.md`: smokes de arranque, timer/preempción, FPU,
   señales, address spaces, virtio, ext4 y overlay.
-- `kernel-meta/docs/16-roadmap-y-hitos.md`, `17-adrs.md` y
-  `19-estandares-desarrollo.md`: fases, ADR-0015 (identidad/direct map) y
-  checklist normativo.
-- `kernel-meta/docs/22-f2-dinamico-mmap-ldso.md`: contexto de la fase que más
-  usa page tables por proceso, page cache y mmap file-backed.
-- `libs/README.md`: convención de extracción de librerías puras.
+- [`docs/estado-y-roadmap.md`](../../../docs/estado-y-roadmap.md),
+  [`docs/estructura.md`](../../../docs/estructura.md) y
+  [`docs/tecnica.md`](../../../docs/tecnica.md): estado del workspace,
+  organización y criterios técnicos.
+- [`kernel-libs/kma/README.md`](../../kernel-libs/kma/README.md) y
+  [`kernel-libs/kma/docs/README.md`](../../kernel-libs/kma/docs/README.md):
+  formato y parser KMA consumidos por `kernel-core`.
+- [`kernel/docs/tecnica/03-memoria-y-page-cache.md`](../../kernel/docs/tecnica/03-memoria-y-page-cache.md):
+  contexto de los subsistemas que más usan page tables por proceso, page cache
+  y mmap file-backed.
+- [`libs/README.md`](../../../libs/README.md): convención de extracción de
+  librerías puras.
 
 Reglas de dependencia:
 

@@ -10,7 +10,7 @@ clona los PT de la ventana y asigna frames nuevos a cada hoja `USER` copiando
 su contenido con `FrameMemory::copy_frame`. Las hojas supervisoras y todo lo
 que queda fuera de la ventana (identity map bajo, direct map, imagen del
 kernel) se comparten con el padre. La ventana debe estar alineada a 4 KiB y
-2 MiB, no vacía y dentro del primer 1 GiB; las huge pages en la ventana
+2 MiB, no vacía y dentro del primer 1 GiB de espacio virtual (PDPT 0); las huge pages en la ventana
 devuelven `NotSupported`. El clonado no activa CR3: el llamador decide cuándo
 cambiar de address space.
 
@@ -27,7 +27,7 @@ su frame.
 |---|---|---|
 | Baja (`USER_BASE..USER_LIMIT`) | con `USER` | datos del proceso; se copian, protegen y liberan con el address space |
 | Baja | sin `USER` (supervisora) | alias de kernel compartido; nunca se copia, limpia ni libera |
-| Alta (`USER_HIGH_BASE..+1 GiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
+| Alta (`USER_HIGH_BASE..+4 GiB`) | sin `SOFTWARE_SHARED` | datos del proceso, aunque sea `PROT_NONE` y haya perdido `USER` |
 | Alta | con `SOFTWARE_SHARED` | página del page cache; se comparte por dirección y no se libera aquí |
 
 Consecuencias:
@@ -58,7 +58,7 @@ proceso. `paging` expone dos primitivas para ese camino:
 - `paging::clear_user_window(memory, root, user_start, user_end)` recorre
   root, PDPT y PD y pone a cero las entradas PD que cubren la ventana. Aplica
   la misma validación que `clone_user_window` (rango no vacío, alineado a
-  4 KiB y 2 MiB, dentro del primer 1 GiB) y exige que las entradas PML4 y
+  4 KiB y 2 MiB, dentro del primer 1 GiB de espacio virtual (PDPT 0)) y exige que las entradas PML4 y
   PDPT estén presentes; una huge page dentro de la ventana devuelve
   `NotSupported` sin limpiar nada de forma parcial. No toca los mapeos de
   kernel fuera de la ventana.

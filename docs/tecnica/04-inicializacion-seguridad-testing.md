@@ -26,7 +26,9 @@ Volver al [índice](../tecnica.md).
 
 ## 2. Seguridad
 
-- W^X obligatorio: `PageFlags::is_wx()` se comprueba en `map`.
+- W^X obligatorio en mapeos de kernel/supervisor: `PageFlags::is_wx()` se
+  comprueba en `map`; los mapeos `USER` pueden ser W+X para la ABI Linux y la
+  política de anónimo privado vive en el VMA de `kernel`.
 - `SOFTWARE_SHARED` es la única marca que impide liberar un frame de usuario;
   el dueño es el page cache del kernel y el pin se contabiliza fuera de este
   crate. `protect` no debe perder el bit 9.

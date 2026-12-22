@@ -24,6 +24,14 @@ kernel-core/
 ├── LICENSE / NOTICE        # Doble licencia GPL-3.0-or-later/comercial y atribución
 ├── docs/
 │   ├── README.md           # portal de documentación
+│   ├── 01-proposito.md     # propósito y alcance
+│   ├── 02-modulos.md       # mapa de módulos
+│   ├── 03-syscalls-y-excepciones.md
+│   ├── 04-memoria-y-address-spaces.md
+│   ├── 05-framebuffer.md
+│   ├── 06-reglas.md
+│   ├── 07-estado-y-build.md
+│   ├── 08-licencia-y-referencias.md
 │   ├── tecnica.md          # índice técnico por dominio
 │   ├── tecnica/
 │   │   ├── 01-frontera-y-modulos.md
@@ -106,7 +114,7 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/tss.rs` | TSS de 64 bits, `RSP0` (pila de kernel) e IST1 (doble falta); `set_rsp0`, `set_kernel_stack`, `set_ist1`. | **[TCB crítico]** Un `RSP0` inválido cuelga la entrada a ring 0. |
 | `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
 | `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
-| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool de 31 pilas hijas (`CHILD_STACK_PROCESS_LIMIT = 32`, en sync con `MAX_PROCESSES` de `kernel`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
+| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool fijo de 31 pilas hijas tempranas (`CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES` de `kernel`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
 | `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks`, `TimerHook` y `monotonic_nanos`/`monotonic_duration` con fallback nominal (`NOMINAL_TICKS_PER_SEC = 100`). | **[TCB crítico]** `init` calibra el TSC (`clock::init`) con IF=0; el tick LAPIC sigue sin calibrar para scheduling y el hook solo debe desalojar ring 3. |
 | `src/arch/x86_64/clock.rs` | Reloj monótono TSC: `read_tsc` con `lfence`, `frequency_from_samples` puro, calibración contra PIT canal 2 (ventana de 10 ms) y `elapsed_nanos`/`elapsed_duration`. | **[TCB crítico]** Solo compila PIT/TSC en bare metal; host devuelve `None`/`Unsupported`. Rango aceptado 1 MHz..100 GHz; TSC asumido invariante y uniprocesador. |
 | `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id, ESR e ICR (`send_init`/`send_startup`). | **[TCB crítico]** Las IPIs usan destino físico y el bit de delivery-status con presupuesto; no hay x2APIC. |
@@ -119,12 +127,12 @@ paging core, frame allocator o FPU.
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
 | `src/paging.rs` | `PageTableEntry` (incluido `SOFTWARE_SHARED`, bit 9), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory`, `clone_user_window`, `clear_user_window`, `with_root`, identity/direct map y W^X. | **[TCB crítico]** ~1.8k líneas, por encima del límite duro; dividir en `paging/{entry,builder,clone,tests}`. El kernel usa `user_space` para las dos regiones. No escribe CR3. |
-| `src/user_space.rs` | Constantes de la región alta (64 GiB, 1 GiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames privados de ambas regiones, respeta `SOFTWARE_SHARED` (no libera el frame del page cache) y nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
+| `src/user_space.rs` | Constantes de la región alta (64 GiB base, 4 GiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames privados de ambas regiones, respeta `SOFTWARE_SHARED` (no libera el frame del page cache) y nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
 | `src/frame.rs` | `BitmapFrameAllocator` sobre el memory map UEFI: `init`, `alloc_frame`, `alloc_contiguous`, `free_frame`, `reserve_range`, contadores de asignación/liberación/doble free. | **[TCB crítico]** Reserva el primer MiB; el hint next-fit y los runs contiguos son parte del contrato de `DmaBuffer`. |
 | `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks; `read_u16` alineado sin fences por lectura para el polling de anillos virtio. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. La carga alineada de `read_u16` no emite fences: el llamador debe ordenar con `fence(Acquire/SeqCst)` al observar un cambio o tras el bucle. |
 | `src/mmio.rs` | `MmioRegion` valida base/longitud, reclama un rango físico único (máx. 32) y expone lectura/escritura volátil de 8/16/32/64 bits y slices; `MmioMapper` es el seam `unsafe` para mapear con page tables. `MmioAccess` abstrae el acceso para mocks. | **[TCB crítico]** Los accesos a registros usan `read_volatile`/`write_volatile` en bloques `unsafe` con `// SAFETY:`; `MmioMapper` es un trait `unsafe` y los slices de test usan `from_raw_parts`. `Drop` libera el claim pero no desmapea. `test_buffer` solo existe en `cfg(test)` o feature `host-test`. |
 | `src/fb.rs` | `FbMem` valida `base`, geometría y overflow del framebuffer GOP; `with_mut` expone un prefijo mutable con bounds check; `from_test_buffer` (solo `cfg(test)`) respalda los tests de host con un `Vec<u8>`. | **[TCB crítico]** Único `unsafe` de framebuffer del árbol (`from_raw_parts_mut`); no es `Clone`/`Copy` y solo admite una ventana viva. |
-| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X y `SHARED` marca páginas del page cache. |
+| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X (obligatoria en kernel/supervisor; los mapeos `USER` pueden ser W+X para la ABI Linux) y `SHARED` marca páginas del page cache. |
 | `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
 
 ### CPU, interrupciones, FPU y sincronización

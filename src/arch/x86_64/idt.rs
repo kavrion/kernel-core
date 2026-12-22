@@ -113,11 +113,14 @@ impl IdtTable {
             } else {
                 0
             };
+            // Vector 3 (#BP) must be callable from ring 3 so `int3`
+            // reaches the exception hook as a trap instead of raising #GP.
+            let dpl = if vector == 3 { 3 } else { 0 };
             *slot = IdtEntry::new(
                 exceptions::stub_address(vector),
                 KERNEL_CODE_SELECTOR,
                 ist,
-                0,
+                dpl,
             );
         }
         table
@@ -276,7 +279,8 @@ mod tests {
             let entry = table.entry(vector).expect("exception vector");
             assert!(entry.is_present(), "vector {vector} not present");
             assert_eq!(entry.selector(), KERNEL_CODE_SELECTOR);
-            assert_eq!(entry.dpl(), 0);
+            let expected_dpl = if vector == 3 { 3 } else { 0 };
+            assert_eq!(entry.dpl(), expected_dpl);
             assert_eq!(entry.handler(), exceptions::stub_address(vector));
         }
         assert!(!table.entry(32).expect("vector 32").is_present());

@@ -26,14 +26,16 @@ sigue.
 | Ventana propia, W^X, `init`/`exit`, liberación | Descarga en caliente con refcount |
 | Fixture C y smoke QEMU | Política de claves y tooling `kavrion-module` |
 
-El diseño de referencia es `kernel-meta/docs/24-abi-modulos-kavrion.md`; la
+El diseño de referencia es el formato y parser KMA de
+[`kernel-libs/kma/docs/README.md`](../../../kernel-libs/kma/docs/README.md) y
+[`kernel-libs/kma/README.md`](../../../kernel-libs/kma/README.md); la
 implementación de M0 es deliberadamente más estricta que el diseño completo.
 
 ## 2. Contrato del módulo
 
 El módulo debe exportar exactamente un símbolo global `kma_module`, de tipo
 `STT_OBJECT`, visibilidad por defecto, en `.data` o `.bss`, con al menos 40 B y
-este layout `#[repr(C)]` (documento 24 §4.3):
+este layout `#[repr(C)]` documentado en `kernel-libs/kma/docs/README.md`:
 
 ```text
 init       8 B   dirección de init (en .text)
