@@ -28,14 +28,16 @@ use crate::sync::{Once, SpinLock};
 
 /// Start of the low user virtual window.
 pub const USER_BASE: u64 = 0x0040_0000;
-/// End of the low user virtual window (128 MiB).
+/// End of the low user virtual window (1 GiB).
 ///
 /// Fixed-address `ET_EXEC` binaries such as GCC's `cc1` (~54 MiB) and their
-/// `brk` need more than the original 4 MiB; the window stays inside the first
-/// PDPT slot (1 GiB) so its page-table depth does not change. The high region
-/// at [`crate::user_space::USER_HIGH_BASE`] remains the primary address space
+/// `brk` need more than the original 4 MiB; the window uses the full first
+/// PDPT slot (1 GiB) so `malloc`/`brk` of large compilers (rustc-LLVM, C++),
+/// including high-`ET_DYN` mains that keep `brk = USER_BASE`, has headroom
+/// without changing the page-table depth. The high region at
+/// [`crate::user_space::USER_HIGH_BASE`] remains the primary address space
 /// for PIE/anonymous mappings.
-pub const USER_LIMIT: u64 = 0x0800_0000;
+pub const USER_LIMIT: u64 = 0x4000_0000;
 
 pub const SYS_READ: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
