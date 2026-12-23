@@ -33,20 +33,20 @@ use crate::paging::{FrameMemory, FrameSource, PageTableEntry, PageTableMemory};
 
 /// Base of the per-process high user region (64 GiB, 1 GiB aligned).
 pub const USER_HIGH_BASE: u64 = 0x0000_0010_0000_0000;
-/// Size of the high user region (4 GiB, four full PDPT slots).
+/// Size of the high user region (64 GiB, 64 PDPT slots).
 ///
-/// Mesa llvmpipe maps large shared objects (`libLLVM` ~165 MiB and
-/// `libgallium` ~55 MiB) plus their dependencies and guard gaps; the previous
-/// 256 MiB window left only ~208 MiB of anonymous `mmap` space. Staying within
-/// one PDPT slot keeps the region owned by `PDPT[64]` without crossing into
-/// another slot; page tables are still allocated on demand (at most 512 PD
-/// entries / 512 PT pages when the whole GiB is touched).
-pub const USER_HIGH_SIZE: u64 = 4 * 1024 * 1024 * 1024;
-/// End of the high user region (exclusive): 64 GiB + 1 GiB.
+/// Modern Rust/LLVM fat-LTO jobs (for example swayosd with `lto = true`),
+/// Mesa llvmpipe and browsers reserve several GiB of anonymous/protected
+/// address space; the old 4 GiB window fragmented below a single large
+/// `mmap` request. The region spans PDPT slots 64..=127 of `PML4[0]`, well
+/// away from the kernel identity/direct maps; page tables are still allocated
+/// on demand, so the larger virtual window costs no memory until touched.
+pub const USER_HIGH_SIZE: u64 = 64 * 1024 * 1024 * 1024;
+/// End of the high user region (exclusive): 64 GiB + 64 GiB = 128 GiB.
 pub const USER_HIGH_LIMIT: u64 = USER_HIGH_BASE + USER_HIGH_SIZE;
 
 const _: () = assert!(USER_HIGH_BASE.is_multiple_of(1 << 30));
-const _: () = assert!(USER_HIGH_SIZE <= (1 << 32) && USER_HIGH_SIZE.is_multiple_of(1 << 30));
+const _: () = assert!(USER_HIGH_SIZE <= (1 << 38) && USER_HIGH_SIZE.is_multiple_of(1 << 30));
 const _: () = assert!(USER_HIGH_LIMIT - USER_HIGH_BASE == USER_HIGH_SIZE);
 
 /// Kind of access validated against a user range.
